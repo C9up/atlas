@@ -2102,6 +2102,20 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                     ))
                 }
             },
+            // What a function returning `void` (`pg_sleep`, `pg_notify`, a
+            // `RETURNS void` of the application) yields. sqlx has no decoder
+            // for it, so the text arm below refused it and failed the whole
+            // query; node-postgres reads its empty text output as `''`.
+            "VOID" => match row.try_get_raw(ordinal) {
+                Ok(raw) if sqlx::ValueRef::is_null(&raw) => serde_json::Value::Null,
+                Ok(_) => serde_json::Value::String(String::new()),
+                Err(e) => {
+                    return Err(format!(
+                        "Column '{}' (type {}): decode failed: {}",
+                        name, type_name, e
+                    ))
+                }
+            },
             // Arrays, then TEXT / VARCHAR / anything else (see `try_decode_pg`).
             _ => pg_array_cell(row, ordinal, type_name)
                 .unwrap_or_else(|| try_decode_pg(row, ordinal))
