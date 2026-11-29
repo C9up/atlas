@@ -2728,6 +2728,18 @@ export class DatabaseQueryBuilder<T = Record<string, unknown>> {
 		return this;
 	}
 
+	/**
+	 * What an INSERT cell the caller left out, or set to `undefined`, is
+	 * written as. Knex writes `DEFAULT` (`client.valueForUndefined`), so the
+	 * column keeps its database default: writing NULL there overrode the
+	 * default and failed on a NOT NULL column. SQLite takes no DEFAULT inside
+	 * VALUES; Knex then needs `useNullAsDefault`, which Adonis's SQLite config
+	 * sets, and writes NULL — kept here.
+	 */
+	#absentCell(): unknown {
+		return this.#dialect === "sqlite" ? null : DEFAULT_CELL;
+	}
+
 	/** Build the insert or upsert spec from the current onConflict/merge/returning state. */
 	#buildInsertOrUpsertSpec(
 		rows: Array<Array<[string, unknown]>>,
@@ -2794,9 +2806,14 @@ export class DatabaseQueryBuilder<T = Record<string, unknown>> {
 	): DmlBuilder<Array<Record<string, unknown> | number>> {
 		if (isRowList(data)) return this.multiInsert(data);
 		this.#assertWritable();
-		const rows = [Object.entries(data)];
-		for (const [, v] of rows[0] ?? [])
-			assertFragmentAllowed("insert(db.raw)", v);
+		const entries = Object.entries(data);
+		for (const [, v] of entries) assertFragmentAllowed("insert(db.raw)", v);
+		const rows = [
+			entries.map(([c, v]): [string, unknown] => [
+				c,
+				v === undefined ? this.#absentCell() : v,
+			]),
+		];
 		return new DmlBuilder(
 			() =>
 				this.#runDml(
@@ -2819,16 +2836,20 @@ export class DatabaseQueryBuilder<T = Record<string, unknown>> {
 		rows: ReadonlyArray<Record<string, unknown>>,
 	): DmlBuilder<Array<Record<string, unknown> | number>> {
 		this.#assertWritable();
-		// Lucid fills missing keys with NULL — take the union of every row's
-		// columns, then project each row onto it so all rows share one column set.
 		for (const row of rows) {
 			for (const v of Object.values(row)) {
 				assertFragmentAllowed("multiInsert(db.raw)", v);
 			}
 		}
+		// Take the union of every row's columns and project each row onto it, so
+		// all rows share one column set. A column a row leaves out, or sets to
+		// `undefined`, takes its default, as in Knex (see #absentCell).
 		const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
 		const rowEntries = rows.map((r) =>
-			cols.map((c): [string, unknown] => [c, c in r ? r[c] : null]),
+			cols.map((c): [string, unknown] => {
+				const v = Object.hasOwn(r, c) ? r[c] : undefined;
+				return [c, v === undefined ? this.#absentCell() : v];
+			}),
 		);
 		return new DmlBuilder(
 			() =>
@@ -3034,6 +3055,13 @@ function rowsAffected(result: unknown): number {
 
 /** Read the auto-increment id off an execute outcome (MySQL/SQLite). */
 /** Whether `insert()` was handed a list of rows rather than a single row. */
+/**
+ * The `DEFAULT` keyword as an INSERT cell (see `#absentCell`). Built here,
+ * never from caller input, and carried like a `db.raw()` value so the
+ * compiler writes it inline.
+ */
+const DEFAULT_CELL = new RawSql("DEFAULT");
+
 function isRowList(
 	data: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
 ): data is ReadonlyArray<Record<string, unknown>> {

@@ -151,11 +151,67 @@ describe.each(TARGETS)("atlas > empty inserts on $dialect", (target) => {
 		]);
 	});
 
+	// Knex writes a cell a row leaves out, or sets to undefined, as DEFAULT
+	// (`client.valueForUndefined`). SQLite takes no DEFAULT inside VALUES:
+	// there Knex needs `useNullAsDefault`, which Adonis's SQLite config sets,
+	// and writes NULL.
+	const absent = target.dialect === "sqlite" ? null : 7;
+
 	it("insert(array) inserts every row, as multiInsert does", async () => {
 		await db.table("ei_items").insert([{ label: "a" }, { label: "b", n: 2 }]);
 		expect(await rows()).toEqual([
-			{ label: "a", n: null },
+			{ label: "a", n: absent },
 			{ label: "b", n: 2 },
+		]);
+	});
+
+	if (target.dialect !== "sqlite") {
+		it("a column one row leaves out takes its default, so a NOT NULL default holds", async () => {
+			const builder = db
+				.table("ei_items")
+				.multiInsert([{ n: 1 }, { label: "b" }]);
+			expect(builder.toSQL().sql).toContain("DEFAULT");
+			await builder;
+			expect(await rows()).toEqual([
+				{ label: "none", n: 1 },
+				{ label: "b", n: 7 },
+			]);
+		});
+
+		it("an undefined value takes the column's default, in one row and in many", async () => {
+			await db.table("ei_items").insert({ label: undefined, n: 3 });
+			await db
+				.table("ei_items")
+				.multiInsert([{ label: "x", n: undefined }])
+				.onConflict("id")
+				.ignore();
+			expect(await rows()).toEqual([
+				{ label: "none", n: 3 },
+				{ label: "x", n: 7 },
+			]);
+		});
+	} else {
+		it("a column one row leaves out is NULL on SQLite, as with useNullAsDefault", async () => {
+			await expect(
+				db.table("ei_items").multiInsert([{ n: 1 }, { label: "b" }]),
+			).rejects.toThrow(/NOT NULL/);
+			await db.table("ei_items").insert({ label: "u", n: undefined });
+			expect(await rows()).toEqual([{ label: "u", n: null }]);
+		});
+	}
+
+	it("a key inherited from Object.prototype is not read as a row's value", async () => {
+		await db
+			.table("ei_items")
+			.multiInsert([{ label: "p" }, { label: "q", n: 4 }]);
+		const compiled = db
+			.table("ei_items")
+			.multiInsert([{ label: "p" }, { label: "q", toString: 1 }])
+			.toSQL();
+		expect(compiled.bindings).not.toContain(Object.prototype.toString);
+		expect(await rows()).toEqual([
+			{ label: "p", n: absent },
+			{ label: "q", n: 4 },
 		]);
 	});
 
