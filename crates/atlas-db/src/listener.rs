@@ -10,6 +10,7 @@
 
 use std::time::Duration;
 
+use crate::codes::driver_error;
 use sqlx::postgres::{PgListener, PgPool, PgPoolOptions};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
@@ -188,11 +189,13 @@ async fn run(
 async fn handle(listener: &mut PgListener, command: Option<Command>) -> bool {
     match command {
         Some(Command::Listen(channel, reply)) => {
-            let _ = reply.send(listener.listen(&channel).await.map_err(|e| e.to_string()));
+            let result = listener.listen(&channel).await;
+            let _ = reply.send(result.map_err(|e| driver_error("LISTEN failed", &e)));
             true
         }
         Some(Command::Unlisten(channel, reply)) => {
-            let _ = reply.send(listener.unlisten(&channel).await.map_err(|e| e.to_string()));
+            let result = listener.unlisten(&channel).await;
+            let _ = reply.send(result.map_err(|e| driver_error("UNLISTEN failed", &e)));
             true
         }
         Some(Command::Close(reply)) => {

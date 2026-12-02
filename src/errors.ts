@@ -988,6 +988,85 @@ export const E_ATLAS_QUERY_TIMEOUT = createError<[unknown]>(
 	"E_ATLAS_QUERY_TIMEOUT",
 );
 
+/**
+ * The database refused a statement, or the driver failed while running it: a
+ * unique or foreign key violation, a syntax error, a deadlock. The message is
+ * the database's. `databaseCode` is the code the database gave, when it gave
+ * one: the SQLSTATE on PostgreSQL and MySQL (`23505`, `23000`), the extended
+ * result code on SQLite (`2067`).
+ *
+ * NAMED DEVIATION — upstream rethrows the driver's own error object, its
+ * `code` being the driver's (`23505`, `ER_DUP_ENTRY`, `SQLITE_CONSTRAINT…`).
+ * The driver here is Rust: only a string crosses NAPI, so the error is this
+ * class, the native error kept as `cause` and the database's code moved to
+ * `databaseCode`.
+ */
+export class E_ATLAS_QUERY_FAILED extends Exception {
+	static override code = "E_ATLAS_QUERY_FAILED";
+	readonly databaseCode: string | undefined;
+
+	constructor(message: string, databaseCode?: string, options?: ErrorOptions) {
+		super(message, options);
+		this.databaseCode = databaseCode;
+	}
+}
+
+/**
+ * The database server could not be reached, refused the connection, or the
+ * connection broke or timed out while a statement ran.
+ */
+export const E_ATLAS_CONNECTION_FAILED = createError<[string]>(
+	"%s",
+	"E_ATLAS_CONNECTION_FAILED",
+);
+
+/**
+ * The connection options cannot be used: a URL the driver cannot read, an
+ * unknown `sslmode`, a TLS certificate or key file that is missing, is not
+ * PEM, or is encrypted.
+ */
+export const E_ATLAS_INVALID_CONNECTION_CONFIG = createError<[string]>(
+	"%s",
+	"E_ATLAS_INVALID_CONNECTION_CONFIG",
+);
+
+/**
+ * A query parameter does not fit the type the database expects at its place:
+ * `'abc'` for a `uuid`, `1.5` or `2147483648` for an `integer`. The message
+ * names the parameter by its position (`$2`).
+ */
+export const E_ATLAS_INVALID_BINDING = createError<[string]>(
+	"%s",
+	"E_ATLAS_INVALID_BINDING",
+);
+
+/**
+ * A value the database returned cannot be read as its column type. The
+ * message names the column and its type.
+ */
+export const E_ATLAS_DECODE_FAILED = createError<[string]>(
+	"%s",
+	"E_ATLAS_DECODE_FAILED",
+);
+
+/**
+ * `isolationLevel` is not one of `read uncommitted`, `read committed`,
+ * `repeatable read` or `serializable`.
+ */
+export const E_ATLAS_INVALID_ISOLATION_LEVEL = createError<[string]>(
+	"%s",
+	"E_ATLAS_INVALID_ISOLATION_LEVEL",
+);
+
+/**
+ * A query, a commit or a rollback on a transaction that was already
+ * committed or rolled back.
+ */
+export const E_ATLAS_TRANSACTION_FINISHED = createError<[string]>(
+	"%s",
+	"E_ATLAS_TRANSACTION_FINISHED",
+);
+
 /** The query compiler returned no statement. */
 export const E_ATLAS_COMPILE_EMPTY = createError(
 	"atlas: the query compiler produced no statement",

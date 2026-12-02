@@ -1,7 +1,9 @@
-import { Exception } from "@c9up/flare";
 import { describe, expect, it } from "vitest";
 import { createNapiConnection } from "../../src/adapters/NapiDbAdapter.js";
-import { E_ATLAS_INSECURE_SSLMODE } from "../../src/errors.js";
+import {
+	E_ATLAS_CONNECTION_FAILED,
+	E_ATLAS_INSECURE_SSLMODE,
+} from "../../src/errors.js";
 
 /**
  * The PostgreSQL `sslmode` rule, through the NAPI boundary. No database is
@@ -34,8 +36,8 @@ describe("atlas > PostgreSQL sslmode rule", () => {
 			{ timeoutMs: 150 },
 		).catch((e: unknown) => e);
 
-		expect(error).toBeInstanceOf(Error);
-		expect(error).not.toBeInstanceOf(Exception);
+		// The rule lets it through: the refusal is the closed port, not the mode.
+		expect(error).toBeInstanceOf(E_ATLAS_CONNECTION_FAILED);
 	});
 });
 
@@ -64,7 +66,7 @@ describe("atlas > MySQL ssl-mode rule", () => {
 			{ timeoutMs: 150 },
 		).catch((e: unknown) => e);
 
-		expect(error).toBeInstanceOf(Error);
-		expect(error).not.toBeInstanceOf(Exception);
+		// The rule lets it through: the refusal is the closed port, not the mode.
+		expect(error).toBeInstanceOf(E_ATLAS_CONNECTION_FAILED);
 	});
 });

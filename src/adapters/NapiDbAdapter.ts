@@ -26,7 +26,7 @@ import {
 } from "../Transaction.js";
 import { dialectFromUrl } from "../utils/dialectFromUrl.js";
 import { isDevelopmentEnvironment } from "../utils/environment.js";
-import { fromNativeError } from "../utils/nativeErrors.js";
+import { fromNativeError, nativeCall } from "../utils/nativeErrors.js";
 import { ATLAS_PACKAGE_NAME, nativeRemedy } from "../utils/nativePackage.js";
 import { TRANSACTION_BRAND } from "../utils/transactionBrand.js";
 import {
@@ -383,17 +383,17 @@ export async function createNapiConnection(
 				])
 			: undefined;
 
-	const db = await native.ReamDatabase.connect(
-		url,
-		poolMin,
-		poolMax,
-		pragmaList,
-		retry?.retries,
-		retry?.backoffMs,
-		retry?.timeoutMs,
-	).catch((error: unknown) => {
-		throw fromNativeError(error);
-	});
+	const db = await nativeCall(() =>
+		native.ReamDatabase.connect(
+			url,
+			poolMin,
+			poolMax,
+			pragmaList,
+			retry?.retries,
+			retry?.backoffMs,
+			retry?.timeoutMs,
+		),
+	);
 
 	const notifications = createListen(
 		dialect,
@@ -408,7 +408,7 @@ export async function createNapiConnection(
 		isolationLevel?: IsolationLevel,
 	): Promise<TransactionClient> {
 		assertNotDryRun("transaction");
-		const native = await db.begin(isolationLevel);
+		const native = await nativeCall(() => db.begin(isolationLevel));
 		// Root (non-nested) transaction: after-hooks fire once the underlying
 		// COMMIT / ROLLBACK is durable (Lucid `trx.after(...)`), errors swallowed.
 		// Flipped by whichever of commit/rollback runs first (Lucid isCompleted).
@@ -429,7 +429,9 @@ export async function createNapiConnection(
 			): Promise<{ rowsAffected: number; lastInsertId?: number }> {
 				return observed(sql, params, meta, true, async () => {
 					assertNoArrayParams(params);
-					const json = await native.execute(sql, paramsJson(params));
+					const json = await nativeCall(() =>
+						native.execute(sql, paramsJson(params)),
+					);
 					const r = JSON.parse(json);
 					return {
 						rowsAffected: Number(r.rows_affected),
@@ -445,7 +447,9 @@ export async function createNapiConnection(
 			): Promise<T[]> {
 				return observed(sql, params, meta, true, async () => {
 					assertNoArrayParams(params);
-					const json = await native.query(sql, paramsJson(params));
+					const json = await nativeCall(() =>
+						native.query(sql, paramsJson(params)),
+					);
 					const rows = JSON.parse(json);
 					reviveRows(rows);
 					return rows;
@@ -455,13 +459,13 @@ export async function createNapiConnection(
 				return completed;
 			},
 			async commit(): Promise<void> {
-				await native.commit();
+				await nativeCall(() => native.commit());
 				completed = true;
 				evt.emit("commit"); // synchronous EventEmitter notification (Lucid trx.on)
 				await runAfterHooks(commitHooks);
 			},
 			async rollback(): Promise<void> {
-				await native.rollback();
+				await nativeCall(() => native.rollback());
 				completed = true;
 				evt.emit("rollback");
 				await runAfterHooks(rollbackHooks);
@@ -580,10 +584,12 @@ export async function createNapiConnection(
 			return observed(sql, params, meta, false, async () => {
 				assertNoArrayParams(params);
 				const encoded = paramsJson(params);
-				const json =
-					meta?.serverTimeoutMs != null
-						? await db.queryTimed(sql, encoded, meta.serverTimeoutMs)
-						: await db.query(sql, encoded);
+				const timeoutMs = meta?.serverTimeoutMs;
+				const json = await nativeCall(() =>
+					timeoutMs != null
+						? db.queryTimed(sql, encoded, timeoutMs)
+						: db.query(sql, encoded),
+				);
 				const rows = JSON.parse(json);
 				reviveRows(rows);
 				return rows;
@@ -599,10 +605,12 @@ export async function createNapiConnection(
 			return observed(sql, params, meta, false, async () => {
 				assertNoArrayParams(params);
 				const encoded = paramsJson(params);
-				const json =
-					meta?.serverTimeoutMs != null
-						? await db.executeTimed(sql, encoded, meta.serverTimeoutMs)
-						: await db.execute(sql, encoded);
+				const timeoutMs = meta?.serverTimeoutMs;
+				const json = await nativeCall(() =>
+					timeoutMs != null
+						? db.executeTimed(sql, encoded, timeoutMs)
+						: db.execute(sql, encoded),
+				);
 				const r = JSON.parse(json);
 				return {
 					rowsAffected: Number(r.rows_affected),
@@ -619,18 +627,19 @@ export async function createNapiConnection(
 				s.sql,
 				escapeEnvelopeShapes(s.params ?? []),
 			]);
-			return db.runInTransaction(JSON.stringify(payload, napiReplacer));
+			const batchJson = JSON.stringify(payload, napiReplacer);
+			return nativeCall(() => db.runInTransaction(batchJson));
 		},
 
 		listen: notifications.listen,
 
 		async close(): Promise<void> {
 			await notifications.close();
-			await db.close();
+			await nativeCall(() => db.close());
 		},
 
 		async ping(): Promise<void> {
-			await db.ping();
+			await nativeCall(() => db.ping());
 		},
 	};
 }

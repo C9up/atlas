@@ -5,8 +5,35 @@
 
 mod row_json;
 
+use atlas_db::codes;
 use napi_derive::napi;
+use std::fmt::Display;
 use std::sync::Arc;
+
+/// A refusal atlas-db already coded (`E_ATLAS_<REASON>: message`), handed to
+/// JavaScript as it is.
+fn refused(message: String) -> napi::Error {
+    napi::Error::new(napi::Status::GenericFailure, message)
+}
+
+/// A failure of atlas itself: a native task that panicked, a result it could
+/// not serialize, a JSON it wrote and could not read back.
+fn internal(error: impl Display) -> napi::Error {
+    napi::Error::new(
+        napi::Status::GenericFailure,
+        format!("E_ATLAS_INTERNAL: {error}"),
+    )
+}
+
+/// The parameters atlas serialized on the JavaScript side.
+fn parse_params(params_json: &str) -> napi::Result<Vec<serde_json::Value>> {
+    serde_json::from_str(params_json).map_err(|e| internal(format!("Invalid params JSON: {e}")))
+}
+
+/// A call on a transaction already committed or rolled back.
+fn finished() -> String {
+    codes::coded(codes::TRANSACTION_FINISHED, "transaction already finished")
+}
 
 /// NAPI-exposed database connection.
 #[napi]
@@ -40,16 +67,16 @@ impl ReamDatabase {
             Some(rows) => {
                 let mut out = Vec::with_capacity(rows.len());
                 for entry in rows {
-                    if entry.len() != 2 {
+                    let Ok([key, value]) = <[String; 2]>::try_from(entry) else {
                         return Err(napi::Error::new(
                             napi::Status::InvalidArg,
-                            "pragmas must be an Array<[string, string]>",
+                            atlas_db::codes::coded(
+                                atlas_db::codes::INVALID_PRAGMA,
+                                "pragmas must be an Array<[string, string]>",
+                            ),
                         ));
-                    }
-                    let mut it = entry.into_iter();
-                    let k = it.next().unwrap();
-                    let v = it.next().unwrap();
-                    out.push((k, v));
+                    };
+                    out.push((key, value));
                 }
                 Some(out)
             }
@@ -69,8 +96,8 @@ impl ReamDatabase {
         let db = rt
             .spawn(async move { atlas_db::Database::connect(&config).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
 
         Ok(Self { db: Arc::new(db) })
     }
@@ -79,19 +106,14 @@ impl ReamDatabase {
     #[napi]
     pub async fn query(&self, sql: String, params_json: String) -> napi::Result<String> {
         let db = self.db.clone();
-        let params: Vec<serde_json::Value> = serde_json::from_str(&params_json).map_err(|e| {
-            napi::Error::new(
-                napi::Status::GenericFailure,
-                format!("Invalid params JSON: {}", e),
-            )
-        })?;
+        let params = parse_params(&params_json)?;
 
         let rt = ream_napi_core::shared_runtime();
         let rows = rt
             .spawn(async move { db.query(&sql, &params).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
 
         // `sonic_rs`, not `serde_json`, for the write side.
         //
@@ -105,8 +127,7 @@ impl ReamDatabase {
         // It costs 0.1MB in this binary and nothing in an application's
         // node_modules: this is a Rust crate compiled in, not a package a
         // consumer installs.
-        sonic_rs::to_string(&row_json::RowsAsObjects(&rows))
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))
+        sonic_rs::to_string(&row_json::RowsAsObjects(&rows)).map_err(internal)
     }
 
     /// Like {@link query} with a server-side statement timeout (Lucid
@@ -120,22 +141,16 @@ impl ReamDatabase {
         timeout_ms: u32,
     ) -> napi::Result<String> {
         let db = self.db.clone();
-        let params: Vec<serde_json::Value> = serde_json::from_str(&params_json).map_err(|e| {
-            napi::Error::new(
-                napi::Status::GenericFailure,
-                format!("Invalid params JSON: {}", e),
-            )
-        })?;
+        let params = parse_params(&params_json)?;
 
         let rt = ream_napi_core::shared_runtime();
         let rows = rt
             .spawn(async move { db.query_timed(&sql, &params, timeout_ms).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
 
-        serde_json::to_string(&row_json::RowsAsObjects(&rows))
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))
+        serde_json::to_string(&row_json::RowsAsObjects(&rows)).map_err(internal)
     }
 
     /// Like {@link execute} with a server-side statement timeout (Postgres
@@ -148,22 +163,16 @@ impl ReamDatabase {
         timeout_ms: u32,
     ) -> napi::Result<String> {
         let db = self.db.clone();
-        let params: Vec<serde_json::Value> = serde_json::from_str(&params_json).map_err(|e| {
-            napi::Error::new(
-                napi::Status::GenericFailure,
-                format!("Invalid params JSON: {}", e),
-            )
-        })?;
+        let params = parse_params(&params_json)?;
 
         let rt = ream_napi_core::shared_runtime();
         let result = rt
             .spawn(async move { db.execute_timed(&sql, &params, timeout_ms).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
 
-        serde_json::to_string(&result)
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))
+        serde_json::to_string(&result).map_err(internal)
     }
 
     /// Execute an INSERT/UPDATE/DELETE. Returns the JSON-serialized `ExecResult`
@@ -172,22 +181,16 @@ impl ReamDatabase {
     #[napi]
     pub async fn execute(&self, sql: String, params_json: String) -> napi::Result<String> {
         let db = self.db.clone();
-        let params: Vec<serde_json::Value> = serde_json::from_str(&params_json).map_err(|e| {
-            napi::Error::new(
-                napi::Status::GenericFailure,
-                format!("Invalid params JSON: {}", e),
-            )
-        })?;
+        let params = parse_params(&params_json)?;
 
         let rt = ream_napi_core::shared_runtime();
         let result = rt
             .spawn(async move { db.execute(&sql, &params).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
 
-        serde_json::to_string(&result)
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))
+        serde_json::to_string(&result).map_err(internal)
     }
 
     /// Run a batch of `[sql, params_json]` pairs atomically in a single transaction.
@@ -197,19 +200,14 @@ impl ReamDatabase {
         let db = self.db.clone();
         // Input: `[[sql: string, params: unknown[]], ...]`
         let raw: Vec<(String, Vec<serde_json::Value>)> = serde_json::from_str(&batch_json)
-            .map_err(|e| {
-                napi::Error::new(
-                    napi::Status::GenericFailure,
-                    format!("Invalid transaction batch JSON: {}", e),
-                )
-            })?;
+            .map_err(|e| internal(format!("Invalid transaction batch JSON: {e}")))?;
 
         let rt = ream_napi_core::shared_runtime();
         let affected = rt
             .spawn(async move { db.run_in_transaction(&raw).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
 
         Ok(affected as f64)
     }
@@ -226,8 +224,8 @@ impl ReamDatabase {
         let tx = rt
             .spawn(async move { db.begin(isolation_level.as_deref()).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
         Ok(ReamTransaction {
             tx: Arc::new(tokio::sync::Mutex::new(Some(tx))),
         })
@@ -240,8 +238,8 @@ impl ReamDatabase {
         let rt = ream_napi_core::shared_runtime();
         rt.spawn(async move { db.ping().await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))
+            .map_err(internal)?
+            .map_err(refused)
     }
 
     /// Get pool size.
@@ -259,8 +257,8 @@ impl ReamDatabase {
         let listener = rt
             .spawn(async move { db.listener().await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
         Ok(ReamListener {
             inner: Arc::new(listener),
         })
@@ -273,7 +271,7 @@ impl ReamDatabase {
         let rt = ream_napi_core::shared_runtime();
         rt.spawn(async move { db.close().await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?;
+            .map_err(internal)?;
         Ok(())
     }
 }
@@ -295,8 +293,8 @@ impl ReamListener {
         let rt = ream_napi_core::shared_runtime();
         rt.spawn(async move { inner.listen(&channel).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))
+            .map_err(internal)?
+            .map_err(refused)
     }
 
     /// `UNLISTEN channel`.
@@ -306,8 +304,8 @@ impl ReamListener {
         let rt = ream_napi_core::shared_runtime();
         rt.spawn(async move { inner.unlisten(&channel).await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))
+            .map_err(internal)?
+            .map_err(refused)
     }
 
     /// The next event as JSON, `null` once the listener is closed:
@@ -320,7 +318,7 @@ impl ReamListener {
         let event = rt
             .spawn(async move { inner.next().await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?;
+            .map_err(internal)?;
         Ok(event.map(|event| {
             match event {
                 atlas_db::ListenEvent::Notification {
@@ -349,7 +347,7 @@ impl ReamListener {
         let rt = ream_napi_core::shared_runtime();
         rt.spawn(async move { inner.close().await })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))
+            .map_err(internal)
     }
 }
 
@@ -369,28 +367,20 @@ impl ReamTransaction {
     #[napi]
     pub async fn query(&self, sql: String, params_json: String) -> napi::Result<String> {
         let tx = self.tx.clone();
-        let params: Vec<serde_json::Value> = serde_json::from_str(&params_json).map_err(|e| {
-            napi::Error::new(
-                napi::Status::GenericFailure,
-                format!("Invalid params JSON: {}", e),
-            )
-        })?;
+        let params = parse_params(&params_json)?;
 
         let rt = ream_napi_core::shared_runtime();
         let rows = rt
             .spawn(async move {
                 let mut guard = tx.lock().await;
-                let pinned = guard
-                    .as_mut()
-                    .ok_or_else(|| "transaction already finished".to_string())?;
+                let pinned = guard.as_mut().ok_or_else(finished)?;
                 pinned.query(&sql, &params).await
             })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
 
-        serde_json::to_string(&row_json::RowsAsObjects(&rows))
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))
+        serde_json::to_string(&row_json::RowsAsObjects(&rows)).map_err(internal)
     }
 
     /// INSERT/UPDATE/DELETE on the pinned connection. Returns the JSON-serialized
@@ -398,20 +388,13 @@ impl ReamTransaction {
     #[napi]
     pub async fn execute(&self, sql: String, params_json: String) -> napi::Result<String> {
         let tx = self.tx.clone();
-        let params: Vec<serde_json::Value> = serde_json::from_str(&params_json).map_err(|e| {
-            napi::Error::new(
-                napi::Status::GenericFailure,
-                format!("Invalid params JSON: {}", e),
-            )
-        })?;
+        let params = parse_params(&params_json)?;
 
         let rt = ream_napi_core::shared_runtime();
         let result = rt
             .spawn(async move {
                 let mut guard = tx.lock().await;
-                let pinned = guard
-                    .as_mut()
-                    .ok_or_else(|| "transaction already finished".to_string())?;
+                let pinned = guard.as_mut().ok_or_else(finished)?;
                 // MySQL SAVEPOINT/RELEASE/ROLLBACK TO can't be prepared (error 1295);
                 // they must run over the text protocol via sqlx `raw_sql`, whose future
                 // isn't `Send`. Run it synchronously on this worker thread with
@@ -427,11 +410,10 @@ impl ReamTransaction {
                 }
             })
             .await
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))?;
+            .map_err(internal)?
+            .map_err(refused)?;
 
-        serde_json::to_string(&result)
-            .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))
+        serde_json::to_string(&result).map_err(internal)
     }
 
     /// Commit and release the connection back to the pool. Idempotent-safe: a
@@ -441,16 +423,12 @@ impl ReamTransaction {
         let tx = self.tx.clone();
         let rt = ream_napi_core::shared_runtime();
         rt.spawn(async move {
-            let pinned = tx
-                .lock()
-                .await
-                .take()
-                .ok_or_else(|| "transaction already finished".to_string())?;
+            let pinned = tx.lock().await.take().ok_or_else(finished)?;
             pinned.commit().await
         })
         .await
         .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-        .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))
+        .map_err(refused)
     }
 
     /// Roll back and release the connection back to the pool.
@@ -459,16 +437,12 @@ impl ReamTransaction {
         let tx = self.tx.clone();
         let rt = ream_napi_core::shared_runtime();
         rt.spawn(async move {
-            let pinned = tx
-                .lock()
-                .await
-                .take()
-                .ok_or_else(|| "transaction already finished".to_string())?;
+            let pinned = tx.lock().await.take().ok_or_else(finished)?;
             pinned.rollback().await
         })
         .await
         .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
-        .map_err(|e| napi::Error::new(napi::Status::GenericFailure, e))
+        .map_err(refused)
     }
 }
 

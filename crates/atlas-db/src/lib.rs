@@ -36,6 +36,7 @@ use sqlx::{AssertSqlSafe, SqlSafeStr};
 use std::str::FromStr;
 use std::sync::Arc;
 
+pub mod codes;
 pub mod listener;
 pub use listener::{ListenEvent, Listener};
 mod temporal;
@@ -187,7 +188,12 @@ impl Database {
         if is_sqlite_url(&config.url) {
             let sqlite_url = strip_sqlite_scheme(&config.url);
             let mut opts = SqliteConnectOptions::from_str(sqlite_url)
-                .map_err(|e| format!("Invalid sqlite URL: {}", e))?
+                .map_err(|e| {
+                    codes::coded(
+                        codes::INVALID_CONNECTION_CONFIG,
+                        format!("Invalid sqlite URL: {e}"),
+                    )
+                })?
                 // Sqlite refuses to write to a file that doesn't yet exist
                 // unless we ask for it. Matches what apps expect for the
                 // first run on a fresh checkout.
@@ -214,7 +220,8 @@ impl Database {
                                 "off" => SqliteJournalMode::Off,
                                 _ => {
                                     return Err(format!(
-                                        "Unsupported journal_mode value: {}",
+                                        "{}: Unsupported journal_mode value: {}",
+                                        codes::INVALID_PRAGMA,
                                         value
                                     ))
                                 }
@@ -228,7 +235,11 @@ impl Database {
                                 "full" | "2" => SqliteSynchronous::Full,
                                 "extra" | "3" => SqliteSynchronous::Extra,
                                 _ => {
-                                    return Err(format!("Unsupported synchronous value: {}", value))
+                                    return Err(format!(
+                                        "{}: Unsupported synchronous value: {}",
+                                        codes::INVALID_PRAGMA,
+                                        value
+                                    ))
                                 }
                             };
                             opts.synchronous(sync)
@@ -243,7 +254,11 @@ impl Database {
                                 "full" | "1" => SqliteAutoVacuum::Full,
                                 "incremental" | "2" => SqliteAutoVacuum::Incremental,
                                 _ => {
-                                    return Err(format!("Unsupported auto_vacuum value: {}", value))
+                                    return Err(format!(
+                                        "{}: Unsupported auto_vacuum value: {}",
+                                        codes::INVALID_PRAGMA,
+                                        value
+                                    ))
                                 }
                             };
                             opts.auto_vacuum(av)
@@ -262,7 +277,7 @@ impl Database {
             let pool = builder
                 .connect_with(opts)
                 .await
-                .map_err(|e| format!("Database connection failed: {}", e))?;
+                .map_err(|e| codes::driver_error("Database connection failed", &e))?;
             return Ok(Self::Sqlite(pool));
         }
 
@@ -283,15 +298,16 @@ impl Database {
                 // a network fault.
                 Err(sqlx::Error::PoolTimedOut) => {
                     return Err(format!(
-                        "Database connection failed: pool timed out while waiting for an open \
+                        "{}: Database connection failed: pool timed out while waiting for an open \
                          connection. The pool could not open its {pool_min} connection(s) within \
                          {}ms: the server kept refusing them — at its connection limit \
                          (PostgreSQL max_connections, a proxy's own limit) or still starting — \
                          or did not answer.",
+                        codes::CONNECTION_FAILED,
                         config.connect_timeout_ms.unwrap_or(30_000)
                     ));
                 }
-                Err(e) => return Err(format!("Database connection failed: {}", e)),
+                Err(e) => return Err(codes::driver_error("Database connection failed", &e)),
             };
             return Ok(Self::Postgres(pool));
         }
@@ -306,15 +322,17 @@ impl Database {
             let pool = builder
                 .connect_with(mysql_options(&config.url)?.0)
                 .await
-                .map_err(|e| format!("Database connection failed: {}", e))?;
+                .map_err(|e| codes::driver_error("Database connection failed", &e))?;
             return Ok(Self::MySql(pool));
         }
 
         sqlx::any::install_default_drivers();
-        let url = config
-            .url
-            .parse()
-            .map_err(|e| format!("Invalid DB URL: {}", e))?;
+        let url = config.url.parse().map_err(|e| {
+            codes::coded(
+                codes::INVALID_CONNECTION_CONFIG,
+                format!("Invalid DB URL: {e}"),
+            )
+        })?;
         let mut builder = AnyPoolOptions::new()
             .min_connections(pool_min)
             .max_connections(pool_max);
@@ -324,7 +342,7 @@ impl Database {
         let pool = builder
             .connect_with(url)
             .await
-            .map_err(|e| format!("Database connection failed: {}", e))?;
+            .map_err(|e| codes::driver_error("Database connection failed", &e))?;
         Ok(Self::Any(pool))
     }
 
@@ -343,7 +361,7 @@ impl Database {
                 let rows = q
                     .fetch_all(pool)
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, row_to_dbrow)
             }
             Self::Sqlite(pool) => {
@@ -354,7 +372,7 @@ impl Database {
                 let rows = q
                     .fetch_all(pool)
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, sqlite_row_to_dbrow)
             }
             Self::Postgres(pool) => {
@@ -364,7 +382,7 @@ impl Database {
                 let mut conn = pool
                     .acquire()
                     .await
-                    .map_err(|e| format!("Acquire failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Acquire failed", &e))?;
                 let types = pg_param_types(&mut *conn, sql, params.len())
                     .await
                     .unwrap_or_default();
@@ -375,7 +393,7 @@ impl Database {
                 let rows = q
                     .fetch_all(&mut *conn)
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, pg_row_to_dbrow)
             }
             Self::MySql(pool) => {
@@ -386,7 +404,7 @@ impl Database {
                 let rows = q
                     .fetch_all(pool)
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, mysql_row_to_dbrow)
             }
         }
@@ -407,7 +425,7 @@ impl Database {
                 let result = q
                     .execute(pool)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: result.rows_affected(),
                     last_insert_id: None,
@@ -421,7 +439,7 @@ impl Database {
                 let result = q
                     .execute(pool)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: result.rows_affected(),
                     last_insert_id: Some(result.last_insert_rowid()),
@@ -431,7 +449,7 @@ impl Database {
                 let mut conn = pool
                     .acquire()
                     .await
-                    .map_err(|e| format!("Acquire failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Acquire failed", &e))?;
                 let types = pg_param_types(&mut *conn, sql, params.len())
                     .await
                     .unwrap_or_default();
@@ -442,7 +460,7 @@ impl Database {
                 let result = q
                     .execute(&mut *conn)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: result.rows_affected(),
                     last_insert_id: None,
@@ -456,7 +474,7 @@ impl Database {
                 let result = q
                     .execute(pool)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: result.rows_affected(),
                     last_insert_id: Some(result.last_insert_id() as i64),
@@ -482,7 +500,7 @@ impl Database {
                 let mut conn = pool
                     .acquire()
                     .await
-                    .map_err(|e| format!("Acquire failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Acquire failed", &e))?;
                 let previous = pg_set_statement_timeout(&mut conn, timeout_ms).await?;
                 let res = async {
                     let types = pg_param_types(&mut *conn, sql, params.len())
@@ -494,7 +512,7 @@ impl Database {
                     }
                     q.fetch_all(&mut *conn)
                         .await
-                        .map_err(|e| format!("Query failed: {}", e))
+                        .map_err(|e| codes::driver_error("Query failed", &e))
                 }
                 .await;
                 // Put the session value back whether the query succeeded or the
@@ -512,18 +530,18 @@ impl Database {
                 let mut conn = pool
                     .acquire()
                     .await
-                    .map_err(|e| format!("Acquire failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Acquire failed", &e))?;
                 let previous: i64 =
                     sqlx::query_scalar("SELECT CAST(@@SESSION.max_execution_time AS SIGNED)")
                         .fetch_one(&mut *conn)
                         .await
-                        .map_err(|e| format!("Read max_execution_time failed: {}", e))?;
+                        .map_err(|e| codes::driver_error("Read max_execution_time failed", &e))?;
                 sqlx::query(AssertSqlSafe(format!(
                     "SET SESSION max_execution_time = {timeout_ms}"
                 )))
                 .execute(&mut *conn)
                 .await
-                .map_err(|e| format!("Set max_execution_time failed: {}", e))?;
+                .map_err(|e| codes::driver_error("Set max_execution_time failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for param in params {
                     q = bind_mysql_param(q, param);
@@ -542,7 +560,7 @@ impl Database {
                     // the pool.
                     let _ = conn.close().await;
                 }
-                let rows = res.map_err(|e| format!("Query failed: {}", e))?;
+                let rows = res.map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, mysql_row_to_dbrow)
             }
             _ => self.query(sql, params).await,
@@ -563,7 +581,7 @@ impl Database {
                 let mut conn = pool
                     .acquire()
                     .await
-                    .map_err(|e| format!("Acquire failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Acquire failed", &e))?;
                 let previous = pg_set_statement_timeout(&mut conn, timeout_ms).await?;
                 let res = async {
                     let types = pg_param_types(&mut *conn, sql, params.len())
@@ -575,7 +593,7 @@ impl Database {
                     }
                     q.execute(&mut *conn)
                         .await
-                        .map_err(|e| format!("Execute failed: {}", e))
+                        .map_err(|e| codes::driver_error("Execute failed", &e))
                 }
                 .await;
                 pg_restore_statement_timeout(conn, &previous).await;
@@ -605,7 +623,7 @@ impl Database {
                 let mut tx = pool
                     .begin()
                     .await
-                    .map_err(|e| format!("BEGIN failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("BEGIN failed", &e))?;
                 let mut total: u64 = 0;
                 for (sql, params) in statements {
                     let mut q = sqlx::query(AssertSqlSafe(sql.as_str()));
@@ -613,20 +631,23 @@ impl Database {
                         q = bind_param(q, param);
                     }
                     let result = q.execute(&mut *tx).await.map_err(|e| {
-                        format!("Transaction aborted on '{}': {}", truncate(sql, 80), e)
+                        codes::driver_error(
+                            &format!("Transaction aborted on '{}'", truncate(sql, 80)),
+                            &e,
+                        )
                     })?;
                     total += result.rows_affected();
                 }
                 tx.commit()
                     .await
-                    .map_err(|e| format!("COMMIT failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("COMMIT failed", &e))?;
                 Ok(total)
             }
             Self::Sqlite(pool) => {
                 let mut tx = pool
                     .begin()
                     .await
-                    .map_err(|e| format!("BEGIN failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("BEGIN failed", &e))?;
                 let mut total: u64 = 0;
                 for (sql, params) in statements {
                     let mut q = sqlx::query(AssertSqlSafe(sql.as_str()));
@@ -634,46 +655,55 @@ impl Database {
                         q = bind_sqlite_param(q, param);
                     }
                     let result = q.execute(&mut *tx).await.map_err(|e| {
-                        format!("Transaction aborted on '{}': {}", truncate(sql, 80), e)
+                        codes::driver_error(
+                            &format!("Transaction aborted on '{}'", truncate(sql, 80)),
+                            &e,
+                        )
                     })?;
                     total += result.rows_affected();
                 }
                 tx.commit()
                     .await
-                    .map_err(|e| format!("COMMIT failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("COMMIT failed", &e))?;
                 Ok(total)
             }
             Self::Postgres(pool) => {
                 let mut tx = pool
                     .begin()
                     .await
-                    .map_err(|e| format!("BEGIN failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("BEGIN failed", &e))?;
                 let mut total: u64 = 0;
                 for (sql, params) in statements {
                     let types = pg_param_types(&mut *tx, sql, params.len())
                         .await
                         .map_err(|e| {
-                            format!("Transaction aborted on '{}': {}", truncate(sql, 80), e)
+                            codes::driver_error(
+                                &format!("Transaction aborted on '{}'", truncate(sql, 80)),
+                                &e,
+                            )
                         })?;
                     let mut q = sqlx::query(AssertSqlSafe(sql.as_str()));
                     for (i, param) in params.iter().enumerate() {
                         q = bind_pg_param(q, param, types.get(i).map(String::as_str), i)?;
                     }
                     let result = q.execute(&mut *tx).await.map_err(|e| {
-                        format!("Transaction aborted on '{}': {}", truncate(sql, 80), e)
+                        codes::driver_error(
+                            &format!("Transaction aborted on '{}'", truncate(sql, 80)),
+                            &e,
+                        )
                     })?;
                     total += result.rows_affected();
                 }
                 tx.commit()
                     .await
-                    .map_err(|e| format!("COMMIT failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("COMMIT failed", &e))?;
                 Ok(total)
             }
             Self::MySql(pool) => {
                 let mut tx = pool
                     .begin()
                     .await
-                    .map_err(|e| format!("BEGIN failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("BEGIN failed", &e))?;
                 let mut total: u64 = 0;
                 for (sql, params) in statements {
                     let mut q = sqlx::query(AssertSqlSafe(sql.as_str()));
@@ -681,13 +711,16 @@ impl Database {
                         q = bind_mysql_param(q, param);
                     }
                     let result = q.execute(&mut *tx).await.map_err(|e| {
-                        format!("Transaction aborted on '{}': {}", truncate(sql, 80), e)
+                        codes::driver_error(
+                            &format!("Transaction aborted on '{}'", truncate(sql, 80)),
+                            &e,
+                        )
                     })?;
                     total += result.rows_affected();
                 }
                 tx.commit()
                     .await
-                    .map_err(|e| format!("COMMIT failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("COMMIT failed", &e))?;
                 Ok(total)
             }
         }
@@ -709,22 +742,22 @@ impl Database {
             Self::Any(p) => p
                 .acquire()
                 .await
-                .map_err(|e| format!("Ping failed: {}", e))
+                .map_err(|e| codes::driver_error("Ping failed", &e))
                 .map(|_| ()),
             Self::Sqlite(p) => p
                 .acquire()
                 .await
-                .map_err(|e| format!("Ping failed: {}", e))
+                .map_err(|e| codes::driver_error("Ping failed", &e))
                 .map(|_| ()),
             Self::Postgres(p) => p
                 .acquire()
                 .await
-                .map_err(|e| format!("Ping failed: {}", e))
+                .map_err(|e| codes::driver_error("Ping failed", &e))
                 .map(|_| ()),
             Self::MySql(p) => p
                 .acquire()
                 .await
-                .map_err(|e| format!("Ping failed: {}", e))
+                .map_err(|e| codes::driver_error("Ping failed", &e))
                 .map(|_| ()),
         }
     }
@@ -775,7 +808,7 @@ impl Database {
                 let mut tx = DbTransaction::Any(
                     p.begin()
                         .await
-                        .map_err(|e| format!("BEGIN failed: {}", e))?,
+                        .map_err(|e| codes::driver_error("BEGIN failed", &e))?,
                 );
                 if let Some(sql) = iso_sql {
                     apply_isolation(&mut tx, sql).await?;
@@ -785,13 +818,13 @@ impl Database {
             Self::Sqlite(p) => Ok(DbTransaction::Sqlite(
                 p.begin()
                     .await
-                    .map_err(|e| format!("BEGIN failed: {}", e))?,
+                    .map_err(|e| codes::driver_error("BEGIN failed", &e))?,
             )),
             Self::Postgres(p) => {
                 let mut tx = DbTransaction::Postgres(
                     p.begin()
                         .await
-                        .map_err(|e| format!("BEGIN failed: {}", e))?,
+                        .map_err(|e| codes::driver_error("BEGIN failed", &e))?,
                 );
                 if let Some(sql) = iso_sql {
                     apply_isolation(&mut tx, sql).await?;
@@ -802,7 +835,7 @@ impl Database {
                 let mut tx = DbTransaction::MySql(
                     p.begin()
                         .await
-                        .map_err(|e| format!("BEGIN failed: {}", e))?,
+                        .map_err(|e| codes::driver_error("BEGIN failed", &e))?,
                 );
                 if let Some(sql) = iso_sql {
                     apply_isolation(&mut tx, sql).await?;
@@ -823,7 +856,8 @@ fn isolation_sql(level: &str) -> Result<&'static str, String> {
         "repeatable read" => Ok("REPEATABLE READ"),
         "serializable" => Ok("SERIALIZABLE"),
         other => Err(format!(
-            "Unknown isolation level '{}' (expected: read uncommitted | read committed | repeatable read | serializable)",
+            "{}: Unknown isolation level '{}' (expected: read uncommitted | read committed | repeatable read | serializable)",
+            codes::INVALID_ISOLATION_LEVEL,
             other
         )),
     }
@@ -876,7 +910,7 @@ impl DbTransaction {
                 let rows = q
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, row_to_dbrow)
             }
             Self::Sqlite(tx) => {
@@ -887,13 +921,13 @@ impl DbTransaction {
                 let rows = q
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, sqlite_row_to_dbrow)
             }
             Self::Postgres(tx) => {
                 let types = pg_param_types(&mut **tx, sql, params.len())
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for (i, param) in params.iter().enumerate() {
                     q = bind_pg_param(q, param, types.get(i).map(String::as_str), i)?;
@@ -901,7 +935,7 @@ impl DbTransaction {
                 let rows = q
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, pg_row_to_dbrow)
             }
             Self::MySql(tx) => {
@@ -912,7 +946,7 @@ impl DbTransaction {
                 let rows = q
                     .fetch_all(&mut **tx)
                     .await
-                    .map_err(|e| format!("Query failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, mysql_row_to_dbrow)
             }
         }
@@ -933,7 +967,7 @@ impl DbTransaction {
                 let r = q
                     .execute(&mut **tx)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: None,
@@ -947,7 +981,7 @@ impl DbTransaction {
                 let r = q
                     .execute(&mut **tx)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: Some(r.last_insert_rowid()),
@@ -956,7 +990,7 @@ impl DbTransaction {
             Self::Postgres(tx) => {
                 let types = pg_param_types(&mut **tx, sql, params.len())
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for (i, param) in params.iter().enumerate() {
                     q = bind_pg_param(q, param, types.get(i).map(String::as_str), i)?;
@@ -964,7 +998,7 @@ impl DbTransaction {
                 let r = q
                     .execute(&mut **tx)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: None,
@@ -978,7 +1012,7 @@ impl DbTransaction {
                 let r = q
                     .execute(&mut **tx)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: Some(r.last_insert_id() as i64),
@@ -1004,7 +1038,7 @@ impl DbTransaction {
                 let r = sqlx::raw_sql(AssertSqlSafe(sql))
                     .execute(&mut **tx)
                     .await
-                    .map_err(|e| format!("Execute failed: {}", e))?;
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: None,
@@ -1021,19 +1055,19 @@ impl DbTransaction {
             Self::Any(tx) => tx
                 .commit()
                 .await
-                .map_err(|e| format!("COMMIT failed: {}", e)),
+                .map_err(|e| codes::driver_error("COMMIT failed", &e)),
             Self::Sqlite(tx) => tx
                 .commit()
                 .await
-                .map_err(|e| format!("COMMIT failed: {}", e)),
+                .map_err(|e| codes::driver_error("COMMIT failed", &e)),
             Self::Postgres(tx) => tx
                 .commit()
                 .await
-                .map_err(|e| format!("COMMIT failed: {}", e)),
+                .map_err(|e| codes::driver_error("COMMIT failed", &e)),
             Self::MySql(tx) => tx
                 .commit()
                 .await
-                .map_err(|e| format!("COMMIT failed: {}", e)),
+                .map_err(|e| codes::driver_error("COMMIT failed", &e)),
         }
     }
 
@@ -1043,19 +1077,19 @@ impl DbTransaction {
             Self::Any(tx) => tx
                 .rollback()
                 .await
-                .map_err(|e| format!("ROLLBACK failed: {}", e)),
+                .map_err(|e| codes::driver_error("ROLLBACK failed", &e)),
             Self::Sqlite(tx) => tx
                 .rollback()
                 .await
-                .map_err(|e| format!("ROLLBACK failed: {}", e)),
+                .map_err(|e| codes::driver_error("ROLLBACK failed", &e)),
             Self::Postgres(tx) => tx
                 .rollback()
                 .await
-                .map_err(|e| format!("ROLLBACK failed: {}", e)),
+                .map_err(|e| codes::driver_error("ROLLBACK failed", &e)),
             Self::MySql(tx) => tx
                 .rollback()
                 .await
-                .map_err(|e| format!("ROLLBACK failed: {}", e)),
+                .map_err(|e| codes::driver_error("ROLLBACK failed", &e)),
         }
     }
 }
@@ -1099,13 +1133,21 @@ fn postgres_options(
     url: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(PgConnectOptions, Option<String>), String> {
-    let mut options =
-        PgConnectOptions::from_str(url).map_err(|e| format!("Invalid PostgreSQL URL: {e}"))?;
+    let mut options = PgConnectOptions::from_str(url).map_err(|e| {
+        codes::coded(
+            codes::INVALID_CONNECTION_CONFIG,
+            format!("Invalid PostgreSQL URL: {e}"),
+        )
+    })?;
     if !url_states_sslmode(url) {
         options = match env("PGSSLMODE").as_deref() {
             None => options.ssl_mode(PgSslMode::Disable),
-            Some(raw) => options
-                .ssl_mode(PgSslMode::from_str(raw).map_err(|e| format!("Invalid PGSSLMODE: {e}"))?),
+            Some(raw) => options.ssl_mode(PgSslMode::from_str(raw).map_err(|e| {
+                codes::coded(
+                    codes::INVALID_CONNECTION_CONFIG,
+                    format!("Invalid PGSSLMODE: {e}"),
+                )
+            })?),
         };
     }
     let falls_back = |mode: &str| {
@@ -1160,16 +1202,24 @@ fn check_tls_files(url: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<()
             .map(|(_, value)| value.clone())
             .or_else(|| env(variable));
         let Some(path) = path else { continue };
-        let pem = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Cannot read the TLS {label} {path}: {e}"))?;
+        let pem = std::fs::read_to_string(&path).map_err(|e| {
+            codes::coded(
+                codes::INVALID_CONNECTION_CONFIG,
+                format!("Cannot read the TLS {label} {path}: {e}"),
+            )
+        })?;
         if !pem.contains("-----BEGIN ") {
-            return Err(format!("The TLS {label} {path} is not a PEM file"));
+            return Err(codes::coded(
+                codes::INVALID_CONNECTION_CONFIG,
+                format!("The TLS {label} {path} is not a PEM file"),
+            ));
         }
         if label == "client key" && pem.contains("ENCRYPTED") {
             return Err(format!(
-                "The TLS client key {path} is encrypted, and atlas cannot read an encrypted key. \
+                "{}: The TLS client key {path} is encrypted, and atlas cannot read an encrypted key. \
                  Store it decrypted, readable by this process only: \
-                 openssl pkey -in {path} -out <decrypted key>"
+                 openssl pkey -in {path} -out <decrypted key>",
+                codes::INVALID_CONNECTION_CONFIG
             ));
         }
     }
@@ -1193,8 +1243,12 @@ fn check_tls_files(url: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<()
 /// NAMED DEVIATION — mysql2, under Lucid, takes its `ssl` options as given;
 /// this is atlas's own hardening, one rule for both network dialects.
 fn mysql_options(url: &str) -> Result<(MySqlConnectOptions, Option<String>), String> {
-    let options =
-        MySqlConnectOptions::from_str(url).map_err(|e| format!("Invalid MySQL URL: {e}"))?;
+    let options = MySqlConnectOptions::from_str(url).map_err(|e| {
+        codes::coded(
+            codes::INVALID_CONNECTION_CONFIG,
+            format!("Invalid MySQL URL: {e}"),
+        )
+    })?;
     if !url_states_sslmode(url) {
         return Ok((options.ssl_mode(MySqlSslMode::Disabled), None));
     }
@@ -1469,8 +1523,11 @@ fn row_to_dbrow(row: &sqlx::any::AnyRow, names: &[Arc<str>]) -> Result<DbRow, St
                     Ok(None) => serde_json::Value::Null,
                     Err(e) => {
                         return Err(format!(
-                            "Column '{}' (type {}): decode failed: {}",
-                            name, type_name, e
+                            "{}: Column '{}' (type {}): decode failed: {}",
+                            codes::DECODE_FAILED,
+                            name,
+                            type_name,
+                            e
                         ))
                     }
                 }
@@ -1483,8 +1540,11 @@ fn row_to_dbrow(row: &sqlx::any::AnyRow, names: &[Arc<str>]) -> Result<DbRow, St
                     Ok(None) => serde_json::Value::Null,
                     Err(e) => {
                         return Err(format!(
-                            "Column '{}' (type {}): decode failed: {}",
-                            name, type_name, e
+                            "{}: Column '{}' (type {}): decode failed: {}",
+                            codes::DECODE_FAILED,
+                            name,
+                            type_name,
+                            e
                         ))
                     }
                 }
@@ -1494,8 +1554,11 @@ fn row_to_dbrow(row: &sqlx::any::AnyRow, names: &[Arc<str>]) -> Result<DbRow, St
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -1507,15 +1570,21 @@ fn row_to_dbrow(row: &sqlx::any::AnyRow, names: &[Arc<str>]) -> Result<DbRow, St
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
             _ => try_decode_any(row, ordinal).map_err(|e| {
                 format!(
-                    "Column '{}' (type {}): decode failed: {}",
-                    name, type_name, e
+                    "{}: Column '{}' (type {}): decode failed: {}",
+                    codes::DECODE_FAILED,
+                    name,
+                    type_name,
+                    e
                 )
             })?,
         };
@@ -1543,8 +1612,11 @@ fn sqlite_row_to_dbrow(row: &sqlx::sqlite::SqliteRow, names: &[Arc<str>]) -> Res
                     Ok(None) => serde_json::Value::Null,
                     Err(e) => {
                         return Err(format!(
-                            "Column '{}' (type {}): decode failed: {}",
-                            name, type_name, e
+                            "{}: Column '{}' (type {}): decode failed: {}",
+                            codes::DECODE_FAILED,
+                            name,
+                            type_name,
+                            e
                         ))
                     }
                 }
@@ -1557,8 +1629,11 @@ fn sqlite_row_to_dbrow(row: &sqlx::sqlite::SqliteRow, names: &[Arc<str>]) -> Res
                     Ok(None) => serde_json::Value::Null,
                     Err(e) => {
                         return Err(format!(
-                            "Column '{}' (type {}): decode failed: {}",
-                            name, type_name, e
+                            "{}: Column '{}' (type {}): decode failed: {}",
+                            codes::DECODE_FAILED,
+                            name,
+                            type_name,
+                            e
                         ))
                     }
                 }
@@ -1568,8 +1643,11 @@ fn sqlite_row_to_dbrow(row: &sqlx::sqlite::SqliteRow, names: &[Arc<str>]) -> Res
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -1578,15 +1656,21 @@ fn sqlite_row_to_dbrow(row: &sqlx::sqlite::SqliteRow, names: &[Arc<str>]) -> Res
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
             _ => try_decode_sqlite(row, ordinal).map_err(|e| {
                 format!(
-                    "Column '{}' (type {}): decode failed: {}",
-                    name, type_name, e
+                    "{}: Column '{}' (type {}): decode failed: {}",
+                    codes::DECODE_FAILED,
+                    name,
+                    type_name,
+                    e
                 )
             })?,
         };
@@ -1663,12 +1747,12 @@ async fn pg_set_statement_timeout(
     let previous: String = sqlx::query_scalar("SELECT current_setting('statement_timeout')")
         .fetch_one(&mut **conn)
         .await
-        .map_err(|e| format!("Read statement_timeout failed: {}", e))?;
+        .map_err(|e| codes::driver_error("Read statement_timeout failed", &e))?;
     sqlx::query("SELECT set_config('statement_timeout', $1, false)")
         .bind(timeout_ms.to_string())
         .execute(&mut **conn)
         .await
-        .map_err(|e| format!("Set statement_timeout failed: {}", e))?;
+        .map_err(|e| codes::driver_error("Set statement_timeout failed", &e))?;
     Ok(previous)
 }
 
@@ -1746,7 +1830,8 @@ fn bind_pg_string<'q>(
 ) -> Result<PgQuery<'q>, String> {
     fn bad(index: usize, s: &str, target: &str) -> String {
         format!(
-            "parameter ${}: '{}' is not a valid {}",
+            "{}: parameter ${}: '{}' is not a valid {}",
+            codes::INVALID_BINDING,
             index + 1,
             s,
             target
@@ -1832,7 +1917,8 @@ fn pg_int_param<T: TryFrom<i64>>(
 ) -> Result<T, String> {
     n.as_i64().and_then(|i| T::try_from(i).ok()).ok_or_else(|| {
         format!(
-            "parameter ${}: '{}' is not a valid {}",
+            "{}: parameter ${}: '{}' is not a valid {}",
+            codes::INVALID_BINDING,
             index + 1,
             n,
             target
@@ -1874,7 +1960,10 @@ fn bind_pg_param<'q>(
                 n.to_string()
                     .parse::<sqlx::types::BigDecimal>()
                     .map_err(|_| {
-                        format!("parameter ${}: '{}' is not a valid numeric", index + 1, n)
+                        codes::coded(
+                            codes::INVALID_BINDING,
+                            format!("parameter ${}: '{}' is not a valid numeric", index + 1, n),
+                        )
                     })?,
             ),
             "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" => query.bind(n.to_string()),
@@ -1959,8 +2048,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -1969,8 +2061,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -1979,8 +2074,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -1989,8 +2087,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -1999,8 +2100,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2010,8 +2114,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                     Ok(None) => serde_json::Value::Null,
                     Err(e) => {
                         return Err(format!(
-                            "Column '{}' (type {}): decode failed: {}",
-                            name, type_name, e
+                            "{}: Column '{}' (type {}): decode failed: {}",
+                            codes::DECODE_FAILED,
+                            name,
+                            type_name,
+                            e
                         ))
                     }
                 }
@@ -2021,8 +2128,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2031,8 +2141,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2047,8 +2160,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2057,8 +2173,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2067,8 +2186,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2077,8 +2199,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2087,8 +2212,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2097,8 +2225,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2111,8 +2242,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 Ok(_) => serde_json::Value::String(String::new()),
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2121,8 +2255,11 @@ fn pg_row_to_dbrow(row: &sqlx::postgres::PgRow, names: &[Arc<str>]) -> Result<Db
                 .unwrap_or_else(|| try_decode_pg(row, ordinal))
                 .map_err(|e| {
                     format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     )
                 })?,
         };
@@ -2274,8 +2411,11 @@ fn mysql_row_to_dbrow(row: &sqlx::mysql::MySqlRow, names: &[Arc<str>]) -> Result
                     Ok(None) => serde_json::Value::Null,
                     Err(e) => {
                         return Err(format!(
-                            "Column '{}' (type {}): decode failed: {}",
-                            name, type_name, e
+                            "{}: Column '{}' (type {}): decode failed: {}",
+                            codes::DECODE_FAILED,
+                            name,
+                            type_name,
+                            e
                         ))
                     }
                 }
@@ -2285,8 +2425,11 @@ fn mysql_row_to_dbrow(row: &sqlx::mysql::MySqlRow, names: &[Arc<str>]) -> Result
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2298,8 +2441,11 @@ fn mysql_row_to_dbrow(row: &sqlx::mysql::MySqlRow, names: &[Arc<str>]) -> Result
                     .unwrap_or(serde_json::Value::Null),
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2308,8 +2454,11 @@ fn mysql_row_to_dbrow(row: &sqlx::mysql::MySqlRow, names: &[Arc<str>]) -> Result
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2318,8 +2467,11 @@ fn mysql_row_to_dbrow(row: &sqlx::mysql::MySqlRow, names: &[Arc<str>]) -> Result
                 Ok(None) => serde_json::Value::Null,
                 Err(e) => {
                     return Err(format!(
-                        "Column '{}' (type {}): decode failed: {}",
-                        name, type_name, e
+                        "{}: Column '{}' (type {}): decode failed: {}",
+                        codes::DECODE_FAILED,
+                        name,
+                        type_name,
+                        e
                     ))
                 }
             },
@@ -2329,16 +2481,22 @@ fn mysql_row_to_dbrow(row: &sqlx::mysql::MySqlRow, names: &[Arc<str>]) -> Result
                     Ok(None) => serde_json::Value::Null,
                     Err(e) => {
                         return Err(format!(
-                            "Column '{}' (type {}): decode failed: {}",
-                            name, type_name, e
+                            "{}: Column '{}' (type {}): decode failed: {}",
+                            codes::DECODE_FAILED,
+                            name,
+                            type_name,
+                            e
                         ))
                     }
                 }
             }
             _ => try_decode_mysql(row, ordinal).map_err(|e| {
                 format!(
-                    "Column '{}' (type {}): decode failed: {}",
-                    name, type_name, e
+                    "{}: Column '{}' (type {}): decode failed: {}",
+                    codes::DECODE_FAILED,
+                    name,
+                    type_name,
+                    e
                 )
             })?,
         };
@@ -2421,7 +2579,9 @@ mod tests {
             };
             assert_eq!(
                 err,
-                Err(format!("parameter $2: '{n}' is not a valid {target}")),
+                Err(format!(
+                    "E_ATLAS_INVALID_BINDING: parameter $2: '{n}' is not a valid {target}"
+                )),
                 "{n}"
             );
         }
@@ -2574,7 +2734,16 @@ mod tests {
         let (mode, _) =
             mode_of("postgres://app:pw@db/app?sslmode=disable", Some("prefer")).unwrap();
         assert!(matches!(mode, PgSslMode::Disable));
-        assert!(mode_of("postgres://app:pw@db/app", Some("sometimes")).is_err());
+        let err = mode_of("postgres://app:pw@db/app", Some("sometimes")).unwrap_err();
+        assert!(
+            err.starts_with("E_ATLAS_INVALID_CONNECTION_CONFIG: Invalid PGSSLMODE"),
+            "{err}"
+        );
+        let err = mode_of("postgres://app:pw@db:notaport/app", None).unwrap_err();
+        assert!(
+            err.starts_with("E_ATLAS_INVALID_CONNECTION_CONFIG: Invalid PostgreSQL URL"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -2726,8 +2895,13 @@ mod tests {
         );
         // Anything off the allow-list is rejected — nothing arbitrary can reach
         // the interpolated SET TRANSACTION ISOLATION LEVEL statement.
-        assert!(isolation_sql("serializable; DROP TABLE users").is_err());
-        assert!(isolation_sql("nonsense").is_err());
+        for level in ["serializable; DROP TABLE users", "nonsense"] {
+            let error = isolation_sql(level).unwrap_err();
+            assert!(
+                error.starts_with("E_ATLAS_INVALID_ISOLATION_LEVEL: Unknown isolation level"),
+                "{error}"
+            );
+        }
     }
 
     #[tokio::test]
