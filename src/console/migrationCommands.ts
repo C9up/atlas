@@ -22,6 +22,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { AsyncDatabaseConnection } from "../adapters/NapiDbAdapter.js";
 import { E_ATLAS_MIGRATION_INVALID } from "../errors.js";
+import { outboxMigrationSource } from "../outbox/migration.js";
 import {
 	type DatabaseAdapter,
 	MigrationRunner,
@@ -469,6 +470,61 @@ export function makeMigrationCommand(
 			const filePath = path.join(resolved.dir, fileName);
 			await fsp.mkdir(resolved.dir, { recursive: true });
 			await fsp.writeFile(filePath, MIGRATION_STUB, { flag: "wx" });
+			console.log(`Created ${filePath}`);
+		}
+	};
+}
+
+/**
+ * `make:outbox-migration` — write the migration that creates the outbox
+ * tables of ream's durable events (`outbox`, `event_deliveries`), the way
+ * `@adonisjs/limiter` writes `create_rate_limits_table`. `--tenant` adds the
+ * nullable `tenant_id` column.
+ */
+export function makeOutboxMigrationCommand(
+	options: MigrationCommandOptions,
+): AtlasCommandClass {
+	return class MakeOutboxMigration {
+		static commandName = "make:outbox-migration";
+		static description =
+			"Write the migration creating the durable-event outbox tables (PostgreSQL)";
+		static options = { startApp: false };
+		static flags = [
+			flag("tenant", "boolean", {
+				description: "Add a nullable tenant_id column to the outbox table",
+			}),
+			flag("connection", "string", {
+				description:
+					"Which connection's migrations directory to write into (config/database.ts)",
+			}),
+		];
+
+		declare tenant: boolean;
+		declare connection?: string;
+
+		async run(): Promise<void> {
+			const resolved = await resolveDir(
+				"migrations",
+				options.migrationsDir,
+				this.connection,
+			);
+			if (resolved.problem !== undefined) {
+				console.error(`[atlas] ${resolved.problem}`);
+				if (this.connection !== undefined) {
+					process.exitCode = 1;
+					return;
+				}
+			}
+			const filePath = path.join(
+				resolved.dir,
+				`${Date.now()}_create_outbox_tables.ts`,
+			);
+			await fsp.mkdir(resolved.dir, { recursive: true });
+			await fsp.writeFile(
+				filePath,
+				outboxMigrationSource({ tenant: this.tenant === true }),
+				{ flag: "wx" },
+			);
 			console.log(`Created ${filePath}`);
 		}
 	};

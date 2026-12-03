@@ -1,6 +1,6 @@
 {
   "name": "@c9up/atlas",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "description": "Atlas — Data Mapper ORM for the Ream framework",
   "license": "MIT",
   "type": "module",
@@ -55,6 +55,10 @@
       "types": "./src/seeders.ts",
       "import": "./src/seeders.ts"
     },
+    "./outbox": {
+      "types": "./src/outbox/index.ts",
+      "import": "./src/outbox/index.ts"
+    },
     "./types/relations": {
       "types": "./src/types/relations.ts",
       "import": "./src/types/relations.ts"
@@ -80,11 +84,11 @@
     "reflect-metadata": "^0.2.2"
   },
   "optionalDependencies": {
-    "@c9up/atlas-linux-x64-gnu": "0.3.25",
-    "@c9up/atlas-linux-arm64-gnu": "0.3.25",
-    "@c9up/atlas-darwin-x64": "0.3.25",
-    "@c9up/atlas-darwin-arm64": "0.3.25",
-    "@c9up/atlas-win32-x64-msvc": "0.3.25"
+    "@c9up/atlas-linux-x64-gnu": "0.3.26",
+    "@c9up/atlas-linux-arm64-gnu": "0.3.26",
+    "@c9up/atlas-darwin-x64": "0.3.26",
+    "@c9up/atlas-darwin-arm64": "0.3.26",
+    "@c9up/atlas-win32-x64-msvc": "0.3.26"
   },
   "peerDependencies": {
     "@c9up/helix": "^0.2.0",
@@ -159,6 +163,10 @@
       "./seeders": {
         "types": "./dist/seeders.d.ts",
         "import": "./dist/seeders.js"
+      },
+      "./outbox": {
+        "types": "./dist/outbox/index.d.ts",
+        "import": "./dist/outbox/index.js"
       },
       "./types/relations": {
         "types": "./dist/types/relations.d.ts",

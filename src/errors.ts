@@ -456,6 +456,18 @@ export const E_ATLAS_LISTEN_EVENT = createError<[unknown]>(
 	"E_ATLAS_LISTEN_EVENT",
 );
 
+/** The outbox store or delivery guard was given a connection that is not PostgreSQL. */
+export const E_ATLAS_OUTBOX_UNSUPPORTED = createError<[string]>(
+	"%s",
+	"E_ATLAS_OUTBOX_UNSUPPORTED",
+);
+
+/** An outbox store or delivery guard option (table name, delay, limit) is invalid. */
+export const E_ATLAS_OUTBOX_INVALID_OPTION = createError<[string]>(
+	"%s",
+	"E_ATLAS_OUTBOX_INVALID_OPTION",
+);
+
 /** `migrations.tableName` is not a plain identifier. */
 export const E_ATLAS_MIGRATION_INVALID_TABLE_NAME = createError<[unknown]>(
 	"Invalid tracking-table name: %s. Must match /^[A-Za-z_][A-Za-z0-9_]*$/ (letters, digits, underscores; not starting with a digit).",

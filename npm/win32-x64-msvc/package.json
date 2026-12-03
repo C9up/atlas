@@ -1,6 +1,6 @@
 {
   "name": "@c9up/atlas-win32-x64-msvc",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "description": "The win32-x64-msvc native engine of @c9up/atlas, installed by it as an optional dependency.",
   "os": [
     "win32"
