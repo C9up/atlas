@@ -40,11 +40,21 @@ import { createListen, type ListenFn } from "./listen.js";
  * `JSON.stringify` and a `Uint8Array`/`Buffer` serializes to a useless
  * index-map, so both are wrapped in envelopes the Rust side decodes and binds
  * losslessly: `{"$bigint": "123"}` → i64, `{"$bytes": "<base64>"}` → BLOB/BYTEA.
+ *
+ * The bytes are read from the holder (`this[key]`), not from `value`: a
+ * `Buffer` has its own `toJSON()`, which `JSON.stringify` calls before the
+ * replacer, so `value` is already `{"type":"Buffer","data":[…]}` and a Buffer
+ * was bound as that JSON text instead of as bytes.
  */
-function napiReplacer(_key: string, value: unknown): unknown {
+function napiReplacer(
+	this: Record<string, unknown>,
+	key: string,
+	value: unknown,
+): unknown {
 	if (typeof value === "bigint") return { $bigint: value.toString() };
-	if (value instanceof Uint8Array) {
-		return { $bytes: Buffer.from(value).toString("base64") };
+	const raw = this[key];
+	if (raw instanceof Uint8Array) {
+		return { $bytes: Buffer.from(raw).toString("base64") };
 	}
 	return value;
 }

@@ -61,4 +61,21 @@ describe("atlas > napi transport preserves bigint + binary (#4)", () => {
 		if (!(blob instanceof Uint8Array)) throw new Error("expected Uint8Array");
 		expect(Array.from(blob)).toEqual([0, 1, 2, 255, 128]);
 	});
+
+	it("binds a Buffer param as bytes, not as the JSON its toJSON() gives", async () => {
+		// `JSON.stringify` calls `Buffer#toJSON()` before the replacer sees the
+		// value: a Buffer used to be stored as '{"type":"Buffer","data":[…]}'.
+		await conn.execute("INSERT INTO t (id, blob) VALUES (?, ?)", [
+			4,
+			Buffer.from([0, 1, 2, 255, 128]),
+		]);
+		const rows = await conn.query<{ blob: unknown; kind: unknown }>(
+			"SELECT blob, typeof(blob) AS kind FROM t WHERE id = ?",
+			[4],
+		);
+		expect(rows[0]?.kind).toBe("blob");
+		const blob = rows[0]?.blob;
+		if (!(blob instanceof Uint8Array)) throw new Error("expected Uint8Array");
+		expect(Array.from(blob)).toEqual([0, 1, 2, 255, 128]);
+	});
 });
