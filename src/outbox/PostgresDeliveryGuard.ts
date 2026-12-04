@@ -9,11 +9,18 @@
  * there, and a guard that answers from somewhere else can lose its memory
  * while the rows keep theirs. Every time is the database's `now()`.
  *
+ * A subscriber that writes to this database can have its done mark written
+ * in its own transaction (`delivery.markDone(trx)`, ream's
+ * `TransactionalDeliveryGuard`): the mark then commits or rolls back with the
+ * subscriber's changes, and a crash between the two cannot run it twice.
+ *
  * No Lucid counterpart: Lucid has no delivery guard.
  */
 
 import type { DatabaseConnection } from "../BaseRepository.js";
-import type { DeliveryClaim } from "./ports.js";
+import type { TransactionClient } from "../Transaction.js";
+import { TRANSACTION_BRAND } from "../utils/transactionBrand.js";
+import type { DeliveryClaim, DeliveryMark } from "./ports.js";
 import { assertPostgres, delayMs, nowPlus, quotedTable } from "./sql.js";
 
 export interface PostgresDeliveryGuardOptions {
@@ -84,6 +91,56 @@ export class PostgresDeliveryGuard {
 				SET done_at = now(), leased_until = NULL`,
 			[subscriber, eventId],
 		);
+	}
+
+	/** Whether `value` is an open atlas transaction on PostgreSQL. */
+	isTransaction(value: unknown): value is TransactionClient {
+		return (
+			typeof value === "object" &&
+			value !== null &&
+			TRANSACTION_BRAND in value &&
+			"isCompleted" in value &&
+			value.isCompleted === false &&
+			"dialect" in value &&
+			value.dialect === "postgres"
+		);
+	}
+
+	/**
+	 * Mark the key done inside `tx`, unless it is already done. One statement:
+	 * the row lock it takes makes a concurrent mark of the same key wait for
+	 * this transaction, then re-read the row (READ COMMITTED), so after a lease
+	 * ran out and two deliveries race, the second gets `done` once the first
+	 * has committed, and rolls its own changes back.
+	 */
+	async commitIn(
+		tx: TransactionClient,
+		subscriber: string,
+		eventId: string,
+	): Promise<DeliveryMark> {
+		const rows = await tx.query<{ marked: unknown }>(
+			`INSERT INTO ${this.#table} AS d (subscriber, event_id, done_at)
+			VALUES ($1::varchar, $2::varchar, now())
+			ON CONFLICT (subscriber, event_id) DO UPDATE
+				SET done_at = now(), leased_until = NULL
+				WHERE d.done_at IS NULL
+			RETURNING 1 AS marked`,
+			[subscriber, eventId],
+		);
+		return rows.length > 0 ? "marked" : "done";
+	}
+
+	/** Whether the key's done mark is committed: one in an open transaction is not. */
+	async isDone(subscriber: string, eventId: string): Promise<boolean> {
+		const rows = await this.#connection.query<{ done: unknown }>(
+			`SELECT EXISTS (
+				SELECT 1 FROM ${this.#table}
+				WHERE subscriber = $1::varchar AND event_id = $2::varchar
+					AND done_at IS NOT NULL
+			) AS done`,
+			[subscriber, eventId],
+		);
+		return rows[0]?.done === true;
 	}
 
 	/** The subscriber failed: drop the lease so the retry can claim the key. */

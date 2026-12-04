@@ -33,6 +33,12 @@ export interface OutboxDeadLetter extends OutboxRow {
 /** What a delivery guard answers to a claim. */
 export type DeliveryClaim = "claimed" | "done" | "busy";
 
+/**
+ * What a guard answers to a done mark written in a transaction: `marked`, or
+ * `done` when another delivery had already marked the key.
+ */
+export type DeliveryMark = "marked" | "done";
+
 /** Whether a stored value still has the envelope shape. */
 export function isOutboxEnvelope(value: unknown): value is OutboxEnvelope {
 	if (typeof value !== "object" || value === null) return false;

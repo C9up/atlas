@@ -32,6 +32,7 @@ export type { PostgresOutboxStoreOptions } from "./PostgresOutboxStore.js";
 export { PostgresOutboxStore } from "./PostgresOutboxStore.js";
 export type {
 	DeliveryClaim,
+	DeliveryMark,
 	OutboxDeadLetter,
 	OutboxEnvelope,
 	OutboxRow,

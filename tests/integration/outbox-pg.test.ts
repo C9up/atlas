@@ -375,6 +375,130 @@ describePg("atlas > outbox (real Postgres)", () => {
 		});
 	});
 
+	describe("guard: done mark in the subscriber's transaction", () => {
+		it("writes the mark with the transaction: invisible until it commits", async () => {
+			await guard.claim("audit", "e1", 60_000);
+			await transaction(conn, async (trx) => {
+				expect(guard.isTransaction(trx)).toBe(true);
+				expect(await guard.commitIn(trx, "audit", "e1")).toBe("marked");
+				expect(await guard.isDone("audit", "e1")).toBe(false);
+			});
+			expect(await guard.isDone("audit", "e1")).toBe(true);
+			expect(await guard.claim("audit", "e1", 60_000)).toBe("done");
+		});
+
+		it("marks a key that was never claimed", async () => {
+			await transaction(conn, async (trx) => {
+				expect(await guard.commitIn(trx, "audit", "fresh")).toBe("marked");
+			});
+			expect(await guard.claim("audit", "fresh", 60_000)).toBe("done");
+		});
+
+		it("loses the mark with the transaction's rollback, and keeps the lease", async () => {
+			await guard.claim("audit", "e1", 60_000);
+			await expect(
+				transaction(conn, async (trx) => {
+					await guard.commitIn(trx, "audit", "e1");
+					throw new Error("subscriber failed");
+				}),
+			).rejects.toThrow("subscriber failed");
+			expect(await guard.isDone("audit", "e1")).toBe(false);
+			expect(await guard.claim("audit", "e1", 60_000)).toBe("busy");
+			await guard.release("audit", "e1");
+			expect(await guard.claim("audit", "e1", 60_000)).toBe("claimed");
+		});
+
+		it("answers done to a key already done, and writes nothing", async () => {
+			await guard.claim("audit", "e1", 60_000);
+			await guard.commit("audit", "e1");
+			const [before] = await rowsOf(DELIVERIES);
+			await transaction(conn, async (trx) => {
+				expect(await guard.commitIn(trx, "audit", "e1")).toBe("done");
+			});
+			const [after] = await rowsOf(DELIVERIES);
+			expect(after?.done_at).toEqual(before?.done_at);
+		});
+
+		it("recognises only an open Postgres transaction", async () => {
+			let finished: unknown;
+			await transaction(conn, async (trx) => {
+				finished = trx;
+			});
+			expect(guard.isTransaction(finished)).toBe(false);
+			expect(guard.isTransaction(conn)).toBe(false);
+			expect(
+				guard.isTransaction({ isCompleted: false, dialect: "postgres" }),
+			).toBe(false);
+			expect(guard.isTransaction(null)).toBe(false);
+		});
+
+		/**
+		 * Two deliveries of one key, both past an expired lease, each marking in
+		 * its own transaction on its own connection. The second mark waits for
+		 * the first transaction's row lock, then reads its outcome.
+		 */
+		async function race(
+			firstOutcome: "commit" | "rollback",
+		): Promise<{ second: string; done: boolean }> {
+			const other = await createNapiConnection(PG_URL, 1, 6);
+			const otherGuard = new PostgresDeliveryGuard({
+				connection: other,
+				tableName: DELIVERIES,
+			});
+			try {
+				let marked: () => void = () => {};
+				const firstMarked = new Promise<void>((resolve) => {
+					marked = resolve;
+				});
+				let finish: () => void = () => {};
+				const firstMayFinish = new Promise<void>((resolve) => {
+					finish = resolve;
+				});
+				const first = transaction(conn, async (trx) => {
+					expect(await guard.commitIn(trx, "audit", "race")).toBe("marked");
+					marked();
+					await firstMayFinish;
+					if (firstOutcome === "rollback") throw new Error("first rolled back");
+				}).catch((error: unknown) => {
+					if (
+						!(error instanceof Error) ||
+						error.message !== "first rolled back"
+					) {
+						throw error;
+					}
+				});
+				await firstMarked;
+				let secondSettled = false;
+				const second = transaction(other, async (trx) => {
+					const answer = await otherGuard.commitIn(trx, "audit", "race");
+					secondSettled = true;
+					return answer;
+				});
+				// The second mark is held on the first transaction's row lock.
+				await sleep(150);
+				expect(secondSettled).toBe(false);
+				finish();
+				await first;
+				const answer = await second;
+				return { second: answer, done: await guard.isDone("audit", "race") };
+			} finally {
+				await other.close();
+			}
+		}
+
+		it("makes the second of two racing marks wait, then answer done once the first commits", async () => {
+			await guard.claim("audit", "race", 1);
+			await sleep(20);
+			expect(await race("commit")).toEqual({ second: "done", done: true });
+		});
+
+		it("lets the second of two racing marks win when the first rolls back", async () => {
+			await guard.claim("audit", "race", 1);
+			await sleep(20);
+			expect(await race("rollback")).toEqual({ second: "marked", done: true });
+		});
+	});
+
 	describe("two relays", () => {
 		const SUBSCRIBERS = ["audit", "scoring", "mailer"];
 
