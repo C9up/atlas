@@ -16,12 +16,17 @@
  * The proxy must encrypt `users.email` (deterministic) and `users.ssn`
  * (randomized), on a table `users (id serial, name text, email text, ssn text)`.
  * ATLAS_TEST_BLACKGATE_POOL_SIZE, when given, is the proxy's `pool_size`.
+ *
+ * The bench is BlackGate's own docker-compose stack (PostgreSQL, key vault,
+ * proxy), run from a copy of its repository; the recipe is in the Workstream
+ * process note `tester-atlas-a-travers-blackgate`.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	type AsyncDatabaseConnection,
 	createNapiConnection,
 } from "../../src/adapters/NapiDbAdapter.js";
+import { errors } from "../../src/index.js";
 
 const PROXY_URL = process.env.ATLAS_TEST_BLACKGATE_URL ?? "";
 const BACKEND_URL = process.env.ATLAS_TEST_BLACKGATE_PG_URL ?? "";
@@ -38,6 +43,11 @@ function variant(changes: Record<string, string | null>): string {
 }
 
 async function failure(target: string, poolSize = 1) {
+	return (await refusal(target, poolSize)).message;
+}
+
+/** The error a connection attempt to `target` fails with. */
+async function refusal(target: string, poolSize = 1): Promise<Error> {
 	const error = await createNapiConnection(
 		target,
 		poolSize,
@@ -50,7 +60,7 @@ async function failure(target: string, poolSize = 1) {
 	if (!(error instanceof Error)) {
 		throw new Error("the connection was expected to fail");
 	}
-	return error.message;
+	return error;
 }
 
 describe("atlas > through BlackGate", () => {
@@ -104,23 +114,102 @@ describe("atlas > through BlackGate", () => {
 		expect(stored[0]?.ssn).not.toBe("756.1234.5678.97");
 	});
 
-	it("is refused without a client certificate", async () => {
+	it("authenticates with SCRAM through the proxy, without channel binding", async () => {
+		// The proxy ends TLS, so SCRAM-SHA-256-PLUS cannot work through it and
+		// BlackGate refuses it outright. sqlx sends the GS2 header `n,,` (no
+		// channel binding), so plain SCRAM goes through with no
+		// `channel_binding=disable` in the URL.
+		expect(new URL(PROXY_URL).searchParams.has("channel_binding")).toBe(false);
+		const rows = await proxy.query("SELECT system_user AS auth", []);
+		expect(rows).toEqual([{ auth: "scram-sha-256:app" }]);
+	});
+
+	it("sends parameters and reads results in binary through the proxy", async () => {
+		await proxy.execute(
+			"INSERT INTO users (name, email, ssn) VALUES ($1, $2, $3)",
+			["Grace", "grace@example.com", "756.0000.0000.01"],
+		);
+		const [found] = await proxy.query<{ id: number }>(
+			"SELECT id FROM users WHERE email = $1",
+			["grace@example.com"],
+		);
+		expect(typeof found?.id).toBe("number");
+		const rows = await proxy.query(
+			"SELECT id, name, email, ssn FROM users WHERE id = $1",
+			[found?.id],
+		);
+		expect(rows).toEqual([
+			{
+				id: found?.id,
+				name: "Grace",
+				email: "grace@example.com",
+				ssn: "756.0000.0000.01",
+			},
+		]);
+	});
+
+	it("refuses a binary parameter that is not text-typed for an encrypted column", async () => {
+		// atlas prepares statements untyped: PostgreSQL then declares a
+		// parameter aimed at a text column as `text`, whose binary form is the
+		// string itself, and BlackGate encrypts it. A parameter declared with
+		// another type (here `bytea`, the type of a Buffer) cannot be read as
+		// that text: BlackGate refuses it instead of encrypting raw bytes.
+		const error = await proxy
+			.execute("INSERT INTO users (name, email) VALUES ($1, $2::bytea)", [
+				"Bytes",
+				Buffer.from("bytes@example.com"),
+			])
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(errors.E_ATLAS_QUERY_FAILED);
+		expect((error as errors.E_ATLAS_QUERY_FAILED).databaseCode).toBe("0A000");
+		expect((error as Error).message).toContain("must be sent in text format");
+		const stored = await backend.query(
+			"SELECT count(*)::int AS n FROM users WHERE name = $1",
+			["Bytes"],
+		);
+		expect(stored).toEqual([{ n: 0 }]);
+		// The session stays usable after the refusal.
+		expect(await proxy.query("SELECT 1 AS one", [])).toEqual([{ one: 1 }]);
+	});
+
+	it("refuses what an encrypted table cannot answer: LIKE, INSERT without a column list", async () => {
+		const like = await proxy
+			.query("SELECT id FROM users WHERE email LIKE $1", ["ada%"])
+			.catch((e: unknown) => e);
+		expect(like).toBeInstanceOf(errors.E_ATLAS_QUERY_FAILED);
+		expect((like as Error).message).toContain("pattern matching");
+
+		const insert = await proxy
+			.execute("INSERT INTO users VALUES (DEFAULT, $1, $2)", [
+				"NoColumns",
+				"nocolumns@example.com",
+			])
+			.catch((e: unknown) => e);
+		expect(insert).toBeInstanceOf(errors.E_ATLAS_QUERY_FAILED);
+		expect((insert as Error).message).toContain("explicit column list");
+	});
+
+	it("is refused without a client certificate, during the TLS handshake", async () => {
+		// The proxy requires the certificate in the handshake itself, before
+		// any PostgreSQL message: the refusal is the TLS alert
+		// `certificate_required`, and no SQLSTATE can exist at that point.
 		expect(await failure(variant({ sslcert: null, sslkey: null }))).toMatch(
-			/certificate/i,
+			/CertificateRequired|certificate required/i,
 		);
 	});
 
-	it("is refused in plaintext", async () => {
-		expect(
-			await failure(
-				variant({
-					sslmode: "disable",
-					sslrootcert: null,
-					sslcert: null,
-					sslkey: null,
-				}),
-			),
-		).toMatch(/28000|TLS|SSL/);
+	it("is refused in plaintext with SQLSTATE 28000", async () => {
+		const error = await refusal(
+			variant({
+				sslmode: "disable",
+				sslrootcert: null,
+				sslcert: null,
+				sslkey: null,
+			}),
+		);
+		expect(error).toBeInstanceOf(errors.E_ATLAS_QUERY_FAILED);
+		expect((error as errors.E_ATLAS_QUERY_FAILED).databaseCode).toBe("28000");
+		expect(error.message).toContain("requires TLS with a client certificate");
 	});
 
 	it.skipIf(!POOL_SIZE)(
