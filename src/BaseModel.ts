@@ -5,6 +5,7 @@ import type {
 import { BaseEntity } from "./BaseEntity.js";
 import { BaseRepository, type DatabaseConnection } from "./BaseRepository.js";
 import {
+	columnNameOf,
 	ensureEntityMetadata,
 	getColumnMetadata,
 } from "./decorators/entity.js";
@@ -16,7 +17,6 @@ import {
 } from "./errors.js";
 import { getConnection, getDb } from "./services/db.js";
 import type { TransactionClient } from "./Transaction.js";
-import { camelToSnake } from "./utils/casing.js";
 import { isTransactionClient } from "./utils/transactionBrand.js";
 
 /**
@@ -129,9 +129,9 @@ export abstract class BaseModel extends BaseEntity {
 		const table = ensureEntityMetadata(this).tableName;
 		const columns: Record<string, string> = {};
 		for (const column of getColumnMetadata(this)) {
-			// The same column name the queries use: an explicit `columnName`
-			// wins over the snake_case convention.
-			const columnName = column.columnName ?? camelToSnake(column.propertyKey);
+			// The same column name the queries use: an explicit `columnName`,
+			// else the naming strategy's.
+			const columnName = columnNameOf(this, column);
 			columns[this.$getColumnAlias(columnName)] = `${table}.${columnName}`;
 		}
 		return columns;

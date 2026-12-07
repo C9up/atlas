@@ -37,6 +37,16 @@ class DriftUser extends BaseEntity {
 	// no `createdAt` → users.created_at NOT NULL is unmapped (reverse drift)
 }
 
+// `mail` is declared under an explicit column name: the check must look for
+// `email`, the column the queries use, not the strategy's `mail`.
+@Entity("users")
+class RenamedUser extends BaseEntity {
+	@PrimaryKey() declare id: number;
+	@Column({ columnName: "email" }) declare mail: string;
+	@Column() declare age: number;
+	@Column() declare createdAt: Date;
+}
+
 @Entity("ghosts")
 class GhostModel extends BaseEntity {
 	@PrimaryKey() declare id: number;
@@ -64,6 +74,11 @@ describe("atlas > schema verification", () => {
 
 	it("reports no findings when the model matches the database", async () => {
 		const findings = await checkSchema([GoodUser], db, "sqlite");
+		expect(findings).toEqual([]);
+	});
+
+	it("checks the explicit columnName of a column, not the strategy's name", async () => {
+		const findings = await checkSchema([RenamedUser], db, "sqlite");
 		expect(findings).toEqual([]);
 	});
 

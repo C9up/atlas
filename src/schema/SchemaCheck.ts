@@ -17,9 +17,13 @@
  * Kept free of any `@c9up/ream` import — atlas stays framework-agnostic.
  */
 
-import { getColumnMetadata, getEntityMetadata } from "../decorators/entity.js";
+import {
+	type ColumnMetadata,
+	columnNameOf,
+	getColumnMetadata,
+	getEntityMetadata,
+} from "../decorators/entity.js";
 import { E_ATLAS_INTERNAL, E_ATLAS_SCHEMA_MISMATCH } from "../errors.js";
-import { getNamingStrategy } from "../naming/NamingStrategy.js";
 import type { AtlasDialect } from "../query/native.js";
 import {
 	type IntrospectedColumn,
@@ -129,8 +133,8 @@ export function suggestColumn(
 function reconcile(
 	entityName: string,
 	table: string,
-	cols: ReturnType<typeof getColumnMetadata>,
-	columnNameOf: (property: string) => string,
+	cols: ColumnMetadata[],
+	dbNameOf: (column: ColumnMetadata) => string,
 	dbCols: IntrospectedColumn[],
 ): SchemaFinding[] {
 	const findings: SchemaFinding[] = [];
@@ -139,7 +143,7 @@ function reconcile(
 	const mappedDbColumns = new Set<string>();
 
 	for (const col of cols) {
-		const dbName = columnNameOf(col.propertyKey);
+		const dbName = dbNameOf(col);
 		mappedDbColumns.add(dbName);
 		const dbCol = dbByName.get(dbName);
 		if (!dbCol) {
@@ -219,13 +223,12 @@ export async function checkSchema(
 			continue;
 		}
 
-		const strategy = getNamingStrategy(entity);
 		findings.push(
 			...reconcile(
 				entityName,
 				table,
 				getColumnMetadata(entity),
-				(p) => strategy.columnName(p),
+				(col) => columnNameOf(entity, col),
 				dbCols,
 			),
 		);

@@ -12,6 +12,7 @@
  */
 
 import {
+	columnNameOf,
 	getColumnMetadata,
 	getDateColumnConfig,
 	getPrimaryKey,
@@ -36,7 +37,6 @@ import {
 	COMPUTED_KEY,
 	type ColumnSerializeConfig,
 } from "./metadata-keys.js";
-import { getNamingStrategy } from "./naming/NamingStrategy.js";
 
 export interface DomainEvent {
 	name: string;
@@ -804,11 +804,8 @@ export class BaseEntity {
 		if (this.#knownColumnKeys().has(key))
 			return { kind: "property", property: key };
 
-		const columns = getColumnMetadata(ctor);
-		const naming = getNamingStrategy(ctor);
-		for (const column of columns) {
-			const dbName = column.columnName ?? naming.columnName(column.propertyKey);
-			if (dbName === key)
+		for (const column of getColumnMetadata(ctor)) {
+			if (columnNameOf(ctor, column) === key)
 				return { kind: "property", property: column.propertyKey };
 		}
 

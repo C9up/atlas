@@ -27,6 +27,8 @@ import {
 } from "./BaseRepository.js";
 import {
 	belongsToOwnerKey,
+	columnNameOf,
+	columnOfProperty,
 	defaultRelationForeignKey,
 	ensureEntityMetadata,
 	getColumnMetadata,
@@ -104,7 +106,7 @@ import {
 } from "./query/native.js";
 import { comparisonTail, negateOperator } from "./query/operators.js";
 import { RawSql, RefSql } from "./query/QueryBuilder.js";
-import { camelToSnake, snakeToCamel } from "./utils/casing.js";
+import { snakeToCamel } from "./utils/casing.js";
 
 /**
  * Comparison operators allowed in `whereExpr`'s raw 4-arg form (where
@@ -220,7 +222,7 @@ type ValuePreparer = (column: string, value: unknown) => unknown;
 
 /**
  * Column resolver for an ARBITRARY entity class, honouring `@Column({ columnName })`
- * and the snake_case convention. Used to build correlated/preload subqueries on a
+ * and the model naming strategy. Used to build correlated/preload subqueries on a
  * RELATED model so their WHERE/join columns resolve like a direct query would.
  */
 function buildColumnResolver(
@@ -228,11 +230,12 @@ function buildColumnResolver(
 ): ColumnResolver {
 	const map = new Map<string, string>();
 	for (const col of getColumnMetadata(entityClass)) {
-		const db = col.columnName ?? camelToSnake(col.propertyKey);
+		const db = columnNameOf(entityClass, col);
 		map.set(col.propertyKey, db);
 		map.set(db, db);
 	}
-	return (col) => map.get(col) ?? camelToSnake(col);
+	return (col) =>
+		map.get(col) ?? getNamingStrategy(entityClass).columnName(col);
 }
 
 /**
@@ -252,10 +255,7 @@ function buildValuePreparer(entityClass: new () => BaseEntity): ValuePreparer {
 	const byDbName = new Map<string, string>();
 	for (const col of getColumnMetadata(entityClass)) {
 		if (col.prepare) prepares.set(col.propertyKey, col.prepare);
-		byDbName.set(
-			col.columnName ?? camelToSnake(col.propertyKey),
-			col.propertyKey,
-		);
+		byDbName.set(columnNameOf(entityClass, col), col.propertyKey);
 	}
 	const dateCols = getDateColumnConfig(entityClass);
 	return (key, value) => {
@@ -3624,16 +3624,12 @@ export class ModelQuery<T extends BaseEntity> {
 	/** Build the spec object that gets sent to the Rust compiler. Extracted so whereHas can reuse it for sub-queries. */
 	/**
 	 * DB column backing the soft-delete `deletedAt` property — honours a
-	 * `@Column({ columnName })` override, read straight from the entity metadata
+	 * `@Column({ columnName })` override and the naming strategy, read straight
+	 * from the entity metadata
 	 * (not the resolver callback, which is identity for subqueries/preloads).
 	 */
 	#deletedAtColumn(): string {
-		const col = this.#entityClass
-			? getColumnMetadata(this.#entityClass).find(
-					(c) => c.propertyKey === "deletedAt",
-				)
-			: undefined;
-		return col?.columnName ?? "deleted_at";
+		return columnOfProperty(this.#entityClass, "deletedAt");
 	}
 
 	#buildSpec(): SelectSpec {
@@ -3655,9 +3651,9 @@ export class ModelQuery<T extends BaseEntity> {
 			this.#select.length === 0 && this.#selectRaw.length === 0;
 		let selectCols = this.#select;
 		if (this.#joins.length > 0 && namesNothing) {
-			const cols = getColumnMetadata(this.#entityClass).map(
-				(c) =>
-					`${this.#tableName}.${c.columnName ?? camelToSnake(c.propertyKey)}`,
+			const entityClass = this.#entityClass;
+			const cols = getColumnMetadata(entityClass).map(
+				(c) => `${this.#tableName}.${columnNameOf(entityClass, c)}`,
 			);
 			if (cols.length > 0) selectCols = cols;
 		} else if (
@@ -3672,10 +3668,7 @@ export class ModelQuery<T extends BaseEntity> {
 			// untouched — use `.pojo()` for those.
 			const pkProp = getPrimaryKey(this.#entityClass);
 			if (pkProp) {
-				const pkCol =
-					getColumnMetadata(this.#entityClass).find(
-						(c) => c.propertyKey === pkProp,
-					)?.columnName ?? camelToSnake(pkProp);
+				const pkCol = columnOfProperty(this.#entityClass, pkProp);
 				// The PK counts as present ONLY as the bare column or the BASE-table-
 				// qualified column. A joined `other.id` must NOT satisfy it (its leaf
 				// collides with the PK name but it's a different table's row) — otherwise
@@ -4021,19 +4014,18 @@ export class ModelQuery<T extends BaseEntity> {
 			string,
 			(v: unknown, attribute?: string, model?: unknown) => unknown
 		>();
-		let relatedPkDb = camelToSnake(relatedPkName);
+		// The related PK may be multi-word (postId -> post_id) or columnName-mapped;
+		// its DB column name is what the WHERE + row indexing must use.
+		const relatedPkDb = columnOfProperty(relatedClass, relatedPkName);
 		for (const col of getColumnMetadata(relatedClass)) {
-			const db = col.columnName ?? camelToSnake(col.propertyKey);
+			const db = columnNameOf(relatedClass, col);
 			validColumns.add(col.propertyKey);
 			validColumns.add(db);
 			byDbName.set(db, col.propertyKey);
 			if (col.consume) consumes.set(col.propertyKey, col.consume);
-			// The related PK may be multi-word (postId→post_id) or columnName-mapped;
-			// its DB column name is what the WHERE + row indexing must use.
-			if (col.propertyKey === relatedPkName) relatedPkDb = db;
 		}
 		validColumns.add(relatedPkName);
-		validColumns.add(camelToSnake(relatedPkName));
+		validColumns.add(relatedPkDb);
 		const dateCols = getDateColumnConfig(relatedClass);
 		const consumeValue = (
 			prop: string,
@@ -4884,10 +4876,7 @@ export class ModelQuery<T extends BaseEntity> {
 					pivot.otherKey ??
 					defaultRelationForeignKey("manyToMany", relatedClass);
 				const relatedPkProp = getPrimaryKey(relatedClass) ?? "id";
-				const relatedPk =
-					getColumnMetadata(relatedClass).find(
-						(c) => c.propertyKey === relatedPkProp,
-					)?.columnName ?? camelToSnake(relatedPkProp);
+				const relatedPk = columnOfProperty(relatedClass, relatedPkProp);
 				const localKey = resolveParent(relation.localKey ?? parentPk);
 				const correlation = `${qTable(pivot.pivotTable)}.${q(foreignKey)} = ${qTable(parentTable)}.${q(localKey)}`;
 				if (this.#scope) {

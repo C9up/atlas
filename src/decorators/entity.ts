@@ -15,7 +15,7 @@ import {
 	getNamingStrategy,
 	type RelationKind,
 } from "../naming/NamingStrategy.js";
-import { camelToSnake, snakeToCamel } from "../utils/casing.js";
+import { snakeToCamel } from "../utils/casing.js";
 
 const ENTITY_KEY = Symbol("atlas:entity");
 const COLUMNS_KEY = Symbol("atlas:columns");
@@ -113,7 +113,8 @@ export interface ColumnOptions extends ColumnAdapter {
 	default?: unknown;
 	/**
 	 * Map this property to an explicitly-named DB column (AdonisJS Lucid
-	 * `columnName`), instead of the default `camelCase → snake_case` convention.
+	 * `columnName`), instead of the model naming strategy's `columnName()`
+	 * (camelCase to snake_case by default).
 	 * For legacy/non-conventional schemas, e.g. `@Column({ columnName: 'USR_MAIL' })`.
 	 */
 	columnName?: string;
@@ -712,10 +713,72 @@ export function getPrimaryKey(target: Constructor): string | undefined {
 }
 
 /**
+ * The DB column of a declared column. An explicit `@Column({ columnName })`
+ * wins; otherwise the naming strategy's `columnName()` decides. Every path that
+ * turns a declared property into a column goes through this: queries, writes,
+ * hydration, mass assignment, relation keys, `columnsForSelect()`, the schema
+ * check.
+ *
+ * The strategy is the one of the class that DECLARED the column, as upstream
+ * does: it resolves the name in the decorator, on the declaring model, and a
+ * subclass inherits the resolved definition. It is read here, when the name is
+ * needed, rather than frozen when the decorator runs, so a strategy assigned
+ * after the class body (`User.namingStrategy = ...`, or on a shared base model
+ * in a provider) still applies.
+ */
+export function columnNameOf(
+	target: Constructor,
+	column: Pick<ColumnMetadata, "propertyKey" | "columnName">,
+): string {
+	return (
+		column.columnName ||
+		getNamingStrategy(declaringClassOf(target, column.propertyKey)).columnName(
+			column.propertyKey,
+		)
+	);
+}
+
+/**
+ * The DB column of a property of `target`: its declared column when there is
+ * one, otherwise the model naming strategy's `columnName()` of the property.
+ */
+export function columnOfProperty(
+	target: Constructor,
+	property: string,
+): string {
+	const column = getColumnMetadata(target).find(
+		(c) => c.propertyKey === property,
+	);
+	return column
+		? columnNameOf(target, column)
+		: getNamingStrategy(target).columnName(property);
+}
+
+/**
+ * The class in `target`'s chain whose own `@Column` metadata declares
+ * `property`, the closest one first (a subclass that redeclares a column owns
+ * it). `target` itself when no class declares it.
+ */
+function declaringClassOf(target: Constructor, property: string): object {
+	for (
+		let current: object | null = target;
+		current && current !== Function.prototype;
+		current = Object.getPrototypeOf(current)
+	) {
+		const own: ColumnMetadata[] | undefined = Reflect.getOwnMetadata(
+			COLUMNS_KEY,
+			current,
+		);
+		if (own?.some((c) => c.propertyKey === property)) return current;
+	}
+	return target;
+}
+
+/**
  * The DB column a relation key names on `owner`, whether the key was written as
- * the property (`folderId`) or as the column (`folder_id`). A declared
- * `@Column({ columnName })` wins; an undeclared key is snake-cased, which is
- * what the query side already did with it.
+ * the property (`folderId`) or as the column (`folder_id`). A declared column
+ * resolves through {@link columnNameOf}; an undeclared key goes through the
+ * model naming strategy's `columnName()`, as the query side does with it.
  *
  * Every place a relation reads a raw row, or writes a key into raw SQL, goes
  * through this, so the WHERE that finds the rows and the lookup that attaches
@@ -725,10 +788,10 @@ export function getPrimaryKey(target: Constructor): string | undefined {
  */
 export function relationKeyColumn(owner: Constructor, key: string): string {
 	for (const col of getColumnMetadata(owner)) {
-		const db = col.columnName ?? camelToSnake(col.propertyKey);
+		const db = columnNameOf(owner, col);
 		if (col.propertyKey === key || db === key) return db;
 	}
-	return camelToSnake(key);
+	return getNamingStrategy(owner).columnName(key);
 }
 
 /**
@@ -754,7 +817,7 @@ export function belongsToOwnerKey(
  */
 export function relationKeyProperty(owner: Constructor, key: string): string {
 	for (const col of getColumnMetadata(owner)) {
-		const db = col.columnName ?? camelToSnake(col.propertyKey);
+		const db = columnNameOf(owner, col);
 		if (col.propertyKey === key || db === key) return col.propertyKey;
 	}
 	return snakeToCamel(key);

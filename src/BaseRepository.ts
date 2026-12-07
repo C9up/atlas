@@ -24,6 +24,8 @@ import type {
 import { entityClassFrom, REPO_REF } from "./BaseEntity.js";
 import {
 	belongsToOwnerKey,
+	columnNameOf,
+	columnOfProperty,
 	type DateColumnConfig,
 	defaultRelationForeignKey,
 	ensureEntityMetadata,
@@ -66,6 +68,7 @@ import {
 	ModelQuery,
 	type QueryScope,
 } from "./ModelQuery.js";
+import { getNamingStrategy } from "./naming/NamingStrategy.js";
 import { DatabaseQueryBuilder } from "./query/DatabaseQueryBuilder.js";
 import { assertCounterAmount } from "./query/guards.js";
 import {
@@ -78,7 +81,7 @@ import {
 } from "./query/native.js";
 import { RawSql, RefSql } from "./query/QueryBuilder.js";
 import { type TransactionClient, transaction } from "./Transaction.js";
-import { camelToSnake, snakeToCamel } from "./utils/casing.js";
+import { snakeToCamel } from "./utils/casing.js";
 import { isTransactionClient } from "./utils/transactionBrand.js";
 
 type EntityConstructor<T extends BaseEntity> = new () => T;
@@ -274,19 +277,15 @@ export function computeCastTypes(
 	entityClass: Parameters<typeof getColumnMetadata>[0],
 ): Record<string, string> {
 	const out: Record<string, string> = {};
-	// Resolve each property to its real DB column, honouring `@Column({ columnName })`
-	// — the cast MUST key off the column name that actually appears in the SQL.
-	const dbNameOf = new Map<string, string>();
-	for (const col of getColumnMetadata(entityClass)) {
-		dbNameOf.set(
-			col.propertyKey,
-			col.columnName ?? camelToSnake(col.propertyKey),
-		);
-	}
+	// Resolve each property to its real DB column (`@Column({ columnName })`,
+	// else the naming strategy): the cast MUST key off the column name that
+	// actually appears in the SQL.
+	const dbNameOf = (prop: string): string =>
+		columnOfProperty(entityClass, prop);
 	for (const col of getColumnMetadata(entityClass)) {
 		const t = col.type?.toLowerCase();
 		if (t && POSTGRES_CAST_TYPES.has(t)) {
-			out[dbNameOf.get(col.propertyKey) ?? camelToSnake(col.propertyKey)] = t;
+			out[columnNameOf(entityClass, col)] = t;
 		}
 	}
 	// `@column.date()` / `@column.dateTime()` columns are tracked in a SEPARATE
@@ -298,14 +297,12 @@ export function computeCastTypes(
 	// expression is of type text`. An explicit recognized `col.type` already set
 	// in the loop above wins via `??=`.
 	for (const [prop, cfg] of Object.entries(getDateColumnConfig(entityClass))) {
-		out[dbNameOf.get(prop) ?? camelToSnake(prop)] ??= cfg.dateOnly
-			? "date"
-			: "timestamp";
+		out[dbNameOf(prop)] ??= cfg.dateOnly ? "date" : "timestamp";
 	}
 	// A uuid-strategy primary key is generated app-side as a string.
 	if (getPrimaryKeyGenerator(entityClass) === "uuid") {
 		const pk = getPrimaryKey(entityClass) ?? "id";
-		out[dbNameOf.get(pk) ?? camelToSnake(pk)] ??= "uuid";
+		out[dbNameOf(pk)] ??= "uuid";
 	}
 	return out;
 }
@@ -462,8 +459,8 @@ export class BaseRepository<T extends BaseEntity> {
 		this.#columnByDbName = new Map<string, string>();
 		for (const col of columnsMeta) {
 			const prop = col.propertyKey;
-			// Explicit `@Column({ columnName })` wins over the snake_case convention.
-			const db = col.columnName ?? camelToSnake(prop);
+			// Explicit `@Column({ columnName })`, else the naming strategy.
+			const db = columnNameOf(entityClass, col);
 			this.#validColumns.add(prop);
 			this.#validColumns.add(db);
 			this.#columnMap.set(prop, db);
@@ -478,7 +475,7 @@ export class BaseRepository<T extends BaseEntity> {
 		// PK declared outside the column metadata.
 		this.#validColumns.add(this.#primaryKey);
 		if (!this.#columnMap.has(this.#primaryKey)) {
-			const pkDb = camelToSnake(this.#primaryKey);
+			const pkDb = this.#conventionColumn(this.#primaryKey);
 			this.#validColumns.add(pkDb);
 			this.#columnMap.set(this.#primaryKey, pkDb);
 			this.#columnMap.set(pkDb, pkDb);
@@ -536,13 +533,13 @@ export class BaseRepository<T extends BaseEntity> {
 
 	// ─── Column validation ────────────────────────────────────
 
-	/** Resolve a column name to snake_case. Throws on invalid column. */
+	/** Resolve a property or column name to its DB column. Throws on invalid column. */
 	#resolveColumn(column: string): string {
 		const mapped = this.#columnMap.get(column);
 		if (mapped) return mapped;
 
-		const snake = camelToSnake(column);
-		if (this.#validColumns.has(snake)) return snake;
+		const converted = this.#conventionColumn(column);
+		if (this.#validColumns.has(converted)) return converted;
 
 		throw new E_INVALID_COLUMN(
 			`Column '${column}' does not exist on ${this.#entityClass.name}`,
@@ -553,10 +550,18 @@ export class BaseRepository<T extends BaseEntity> {
 	/**
 	 * Resolve a KNOWN property (from `this.#columns`) to its real DB column name,
 	 * honouring `@Column({ columnName })`. Non-throwing — used on the write path
-	 * where the column set is already trusted. Falls back to the snake convention.
+	 * where the column set is already trusted. Falls back to the naming strategy.
 	 */
 	#dbColumn(prop: string): string {
-		return this.#columnMap.get(prop) ?? camelToSnake(prop);
+		return this.#columnMap.get(prop) ?? this.#conventionColumn(prop);
+	}
+
+	/**
+	 * The column the model naming strategy gives a name no `@Column` declares.
+	 * Read at call time, like {@link columnNameOf}.
+	 */
+	#conventionColumn(name: string): string {
+		return getNamingStrategy(this.#entityClass).columnName(name);
 	}
 
 	/**
@@ -779,7 +784,7 @@ export class BaseRepository<T extends BaseEntity> {
 		for (const [key, value] of Object.entries(data)) {
 			if (
 				this.#validColumns.has(key) ||
-				this.#validColumns.has(camelToSnake(key))
+				this.#validColumns.has(this.#conventionColumn(key))
 			) {
 				const prop = this.#toProperty(key);
 				entity.assertMassAssignable(prop);
@@ -1009,7 +1014,7 @@ export class BaseRepository<T extends BaseEntity> {
 			for (const [k, v] of Object.entries(r)) {
 				if (
 					this.#validColumns.has(k) ||
-					this.#validColumns.has(camelToSnake(k))
+					this.#validColumns.has(this.#conventionColumn(k))
 				) {
 					const prop = this.#toProperty(k);
 					e.assertMassAssignable(prop);
@@ -1366,7 +1371,7 @@ export class BaseRepository<T extends BaseEntity> {
 		for (const [k, v] of Object.entries({ ...search, ...defaults })) {
 			if (
 				this.#validColumns.has(k) ||
-				this.#validColumns.has(camelToSnake(k))
+				this.#validColumns.has(this.#conventionColumn(k))
 			) {
 				const prop = this.#toProperty(k);
 				e.assertMassAssignable(prop);
@@ -2624,10 +2629,7 @@ export class BaseRepository<T extends BaseEntity> {
 				// PK unless `relatedKey` overrides it (Adonis Lucid `relatedKey`).
 				const relatedPkProp =
 					pivot.relatedKey ?? getPrimaryKey(relatedClass) ?? "id";
-				const relatedPk =
-					getColumnMetadata(relatedClass).find(
-						(c) => c.propertyKey === relatedPkProp,
-					)?.columnName ?? camelToSnake(relatedPkProp);
+				const relatedPk = columnOfProperty(relatedClass, relatedPkProp);
 				// Inline validated quote (same policy as the m2m branch below).
 				const dialect = this.#dialect;
 				const quote = (name: string): string => {
@@ -2910,9 +2912,7 @@ export class BaseRepository<T extends BaseEntity> {
 			const parentPkCast = this.#castTypes[this.#dbColumn(parentPk)];
 			if (parentPkCast) pivotKeyCasts[pivotFk] = parentPkCast;
 			const relatedPk = pivot.relatedKey ?? getPrimaryKey(relatedClass) ?? "id";
-			const relatedPkDb =
-				getColumnMetadata(relatedClass).find((c) => c.propertyKey === relatedPk)
-					?.columnName ?? camelToSnake(relatedPk);
+			const relatedPkDb = columnOfProperty(relatedClass, relatedPk);
 			const relatedPkCast = computeCastTypes(relatedClass)[relatedPkDb];
 			if (relatedPkCast) pivotKeyCasts[pivotOther] = relatedPkCast;
 
