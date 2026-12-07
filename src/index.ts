@@ -44,6 +44,10 @@ export {
 	flag,
 } from "./console/contract.js";
 export {
+	dbCreateCommand,
+	dbDropCommand,
+} from "./console/databaseCommands.js";
+export {
 	type FactoryCommandOptions,
 	makeFactoryCommand,
 } from "./console/factoryCommands.js";

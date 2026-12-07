@@ -19,12 +19,14 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ConnectionConfig } from "../AtlasProvider.js";
 
-/** What a `config/database.ts` default-exports. */
-interface DatabaseConfigModule {
-	connection?: string;
+/**
+ * What a `config/database.ts` default-exports: named `connections` with
+ * `connection` naming the default (`default` is its alias), or the flat
+ * single-connection shape whose `url` is the `primary` connection.
+ */
+export interface DatabaseConfigModule extends ConnectionConfig {
+	default?: string;
 	connections?: Record<string, ConnectionConfig>;
-	migrations?: ConnectionConfig["migrations"];
-	seeders?: ConnectionConfig["seeders"];
 }
 
 /** Where a path came from, so a caller can say it rather than guess. */
@@ -126,6 +128,59 @@ export async function resolveDir(
 		};
 	}
 	return { dir: fallback, source: "default" };
+}
+
+/** A connection read off disk, with the URL the runtime would open. */
+export interface ProjectConnection {
+	name: string;
+	url: string;
+	settings: ConnectionConfig;
+}
+
+/** Why a config read off disk yields no connection. */
+export type ConnectionProblem =
+	| { problem: "unknown-name"; name: string }
+	| { problem: "no-url"; message: string };
+
+/**
+ * The named connection of a config read off disk, resolved as `AtlasProvider`
+ * resolves it at boot: `connections[name]` with `url` (or Lucid's
+ * `connection`) as its URL, the default being `connection`, then `default`,
+ * then `primary`; or, in the flat shape, the top-level `url` as `primary`.
+ *
+ * @returns the connection, or why there is none: an unknown name, or a
+ *   connection without a URL
+ */
+export function connectionFromConfig(
+	config: DatabaseConfigModule,
+	name?: string,
+): ProjectConnection | ConnectionProblem {
+	const connections = config.connections ?? {};
+	if (Object.keys(connections).length === 0) {
+		const resolved = name ?? "primary";
+		if (resolved !== "primary") {
+			return { problem: "unknown-name", name: resolved };
+		}
+		if (!config.url) {
+			return {
+				problem: "no-url",
+				message: "config/database.ts sets no 'url' and no 'connections'",
+			};
+		}
+		return { name: resolved, url: config.url, settings: config };
+	}
+	const resolved = name ?? config.connection ?? config.default ?? "primary";
+	const settings = connections[resolved];
+	if (settings === undefined)
+		return { problem: "unknown-name", name: resolved };
+	const url = settings.url ?? settings.connection;
+	if (!url) {
+		return {
+			problem: "no-url",
+			message: `connection '${resolved}' has no URL: set 'url' (or 'connection') in config/database.ts`,
+		};
+	}
+	return { name: resolved, url, settings };
 }
 
 /** A `config/database.ts` default export: an object (its keys are optional). */

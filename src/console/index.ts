@@ -26,6 +26,7 @@ import {
 	primaryConnectionName,
 } from "../services/db.js";
 import type { AtlasCommandClass } from "./contract.js";
+import { dbCreateCommand, dbDropCommand } from "./databaseCommands.js";
 import {
 	type FactoryCommandOptions,
 	makeFactoryCommand,
@@ -153,6 +154,8 @@ const COMMANDS: readonly AtlasCommandClass[] = [
 	makeMigrationCommand(migrationOptions),
 	makeOutboxMigrationCommand(migrationOptions),
 	dbWipeCommand(migrationOptions),
+	dbCreateCommand(),
+	dbDropCommand(),
 	dbSeedCommand(seederOptions),
 	makeSeederCommand(seederOptions),
 	makeFactoryCommand(factoryOptions),

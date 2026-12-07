@@ -547,7 +547,7 @@ const WIPE_CONSENT =
  * when the kernel handed one over, else `REAM_ENV`/`NODE_ENV`, as the runner's rollback
  * guard reads it.
  */
-function inProduction(command: object): boolean {
+export function inProduction(command: object): boolean {
 	let app: unknown;
 	try {
 		app = Reflect.get(command, "app");
@@ -571,7 +571,7 @@ function inProduction(command: object): boolean {
  * (Lucid `takeProductionConsent`). No prompt, or one that is cancelled or
  * fails (a non-interactive run), counts as "no".
  */
-async function takeProductionConsent(
+export async function takeProductionConsent(
 	command: object,
 	question = PRODUCTION_CONSENT,
 ): Promise<boolean> {
@@ -610,7 +610,7 @@ async function consentToDestroy(
 	return takeProductionConsent(command, question);
 }
 
-const forceFlag = () =>
+export const forceFlag = () =>
 	flag("force", "boolean", {
 		description: "Override the production guard",
 	});

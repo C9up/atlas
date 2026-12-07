@@ -1184,6 +1184,30 @@ export const E_ATLAS_FACTORY_UNSUPPORTED_RELATION = createError<
 	"E_ATLAS_FACTORY_UNSUPPORTED_RELATION",
 );
 
+/**
+ * `db:create` / `db:drop` cannot handle the connection's URL: an in-memory
+ * SQLite database, or a scheme that is neither PostgreSQL, MySQL nor SQLite.
+ */
+export const E_ATLAS_UNSUPPORTED_DB_ADMINISTRATION = createError<[string]>(
+	"%s",
+	"E_ATLAS_UNSUPPORTED_DB_ADMINISTRATION",
+);
+
+/** `db:create` / `db:drop` found no database name in the connection's URL. */
+export const E_ATLAS_MISSING_DATABASE_NAME = createError<[string]>(
+	"%s",
+	"E_ATLAS_MISSING_DATABASE_NAME",
+);
+
+/**
+ * The database name `db:create` / `db:drop` would write into the DDL is
+ * outside the allowed alphabet (letters, digits, `_` and `-`, 63 at most).
+ */
+export const E_ATLAS_INVALID_DATABASE_NAME = createError<[string]>(
+	"%s",
+	"E_ATLAS_INVALID_DATABASE_NAME",
+);
+
 /** `testUtils().db().seed()` ran without a `seedersDir`. */
 export const E_ATLAS_SEEDER_DIR_REQUIRED = createError(
 	"testUtils.db().seed() needs a `seedersDir` (pass it to testUtils()).",
