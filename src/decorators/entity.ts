@@ -642,6 +642,23 @@ export function getEntityMetadata(
  * constructor so the Data-Mapper and Active-Record paths share one convention.
  */
 export function ensureEntityMetadata(target: Constructor): EntityMetadata {
+	const own: EntityMetadata | undefined = Reflect.getOwnMetadata(
+		ENTITY_KEY,
+		target,
+	);
+	if (own) return own;
+	// A `static table` declared on the class itself wins over metadata reached
+	// up the prototype chain. Otherwise a subclass mapping its own table read
+	// its parent's as soon as the parent had booted first, and every query of
+	// the subclass ran against the parent's table.
+	const ownTable: unknown = Object.getOwnPropertyDescriptor(
+		target,
+		"table",
+	)?.value;
+	if (typeof ownTable === "string") {
+		Entity(ownTable)(target);
+		return { tableName: ownTable };
+	}
 	const existing = getEntityMetadata(target);
 	if (existing) return existing;
 	const declared: unknown = Reflect.get(target, "table");

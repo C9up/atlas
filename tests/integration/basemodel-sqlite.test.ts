@@ -21,12 +21,20 @@ class Widget extends BaseModel {
 	@Column() declare kind: string;
 }
 
+// Inherits Widget's columns but maps a table of its own.
+class Gadget extends Widget {
+	static override table = "gadgets";
+}
+
 let conn: AsyncDatabaseConnection;
 
 beforeAll(async () => {
 	conn = await createNapiConnection("sqlite::memory:", 1, 1);
 	await conn.execute(
 		"CREATE TABLE widgets (id TEXT PRIMARY KEY, name TEXT, kind TEXT)",
+	);
+	await conn.execute(
+		"CREATE TABLE gadgets (id TEXT PRIMARY KEY, name TEXT, kind TEXT)",
 	);
 	setDb(conn);
 });
@@ -115,6 +123,17 @@ describe("atlas > BaseModel (Active Record façade, sqlite)", () => {
 		]);
 		expect(first(fresh).$isPersisted).toBe(false);
 		expect(await Widget.find("k4")).toBeNull();
+	});
+
+	it("a subclass's own static table wins after its parent has booted", async () => {
+		await Widget.truncate();
+		await Widget.create({ id: "w1", name: "parent", kind: "a" });
+		await Gadget.create({ id: "g1", name: "child", kind: "b" });
+		const gadgets = await conn.query<{ id: string }>("SELECT id FROM gadgets");
+		const widgets = await conn.query<{ id: string }>("SELECT id FROM widgets");
+		expect(gadgets.map((r) => r.id)).toEqual(["g1"]);
+		expect(widgets.map((r) => r.id)).toEqual(["w1"]);
+		expect((await Gadget.all()).map((g) => g.id)).toEqual(["g1"]);
 	});
 
 	it("save() throws on a deleted instance (Lucid $isDeleted guard)", async () => {
