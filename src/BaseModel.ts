@@ -4,7 +4,10 @@ import type {
 } from "./adapters/NapiDbAdapter.js";
 import { BaseEntity } from "./BaseEntity.js";
 import { BaseRepository, type DatabaseConnection } from "./BaseRepository.js";
-import { ensureEntityMetadata } from "./decorators/entity.js";
+import {
+	ensureEntityMetadata,
+	getColumnMetadata,
+} from "./decorators/entity.js";
 import {
 	E_ATLAS_INTERNAL,
 	E_ATLAS_MISSING_CONNECTION,
@@ -13,6 +16,7 @@ import {
 } from "./errors.js";
 import { getConnection, getDb } from "./services/db.js";
 import type { TransactionClient } from "./Transaction.js";
+import { camelToSnake } from "./utils/casing.js";
 import { isTransactionClient } from "./utils/transactionBrand.js";
 
 /**
@@ -72,6 +76,12 @@ export abstract class BaseModel extends BaseEntity {
 	 * points at the wrong row.
 	 */
 	static selfAssignPrimaryKey = false;
+	/**
+	 * The prefix of this model's column aliases (AdonisJS `columnAliasPrefix`),
+	 * in place of the table name. Never inherited: a subclass that does not
+	 * set its own uses its own table, since the prefix stands for a table.
+	 */
+	static columnAliasPrefix?: string;
 
 	/**
 	 * Ensure `@Entity` metadata exists — infer the table name from the class name
@@ -80,6 +90,51 @@ export abstract class BaseModel extends BaseEntity {
 	 */
 	static $boot<T extends BaseModel>(this: ModelClass<T>): void {
 		ensureEntityMetadata(this);
+	}
+
+	/**
+	 * The alias of a column of this model (AdonisJS `$getColumnAlias`):
+	 * `<columnAliasPrefix or table>_<columnName>`, e.g. `users_email`, or
+	 * `u_email` when `columnAliasPrefix` is `u`.
+	 */
+	static $getColumnAlias<T extends BaseModel>(
+		this: ModelClass<T>,
+		columnName: string,
+	): string {
+		// Read off the class itself, never up the prototype chain: Lucid
+		// redefines the prefix on every model at boot, so a parent's does not
+		// leak into a subclass that maps another table.
+		const own: unknown = Object.getOwnPropertyDescriptor(
+			this,
+			"columnAliasPrefix",
+		)?.value;
+		const prefix =
+			typeof own === "string" ? own : ensureEntityMetadata(this).tableName;
+		return `${prefix}_${columnName}`;
+	}
+
+	/**
+	 * Every column of this model, table-qualified and aliased, ready for
+	 * `select()` (AdonisJS `columnsForSelect`): `{ users_id: 'users.id', ... }`.
+	 * Selecting through it keeps the model's columns apart from a joined
+	 * table's columns of the same name.
+	 *
+	 *     await User.query()
+	 *       .select(User.columnsForSelect())
+	 *       .join('posts', 'users.id', 'posts.user_id')
+	 */
+	static columnsForSelect<T extends BaseModel>(
+		this: ModelClass<T>,
+	): Record<string, string> {
+		const table = ensureEntityMetadata(this).tableName;
+		const columns: Record<string, string> = {};
+		for (const column of getColumnMetadata(this)) {
+			// The same column name the queries use: an explicit `columnName`
+			// wins over the snake_case convention.
+			const columnName = column.columnName ?? camelToSnake(column.propertyKey);
+			columns[this.$getColumnAlias(columnName)] = `${table}.${columnName}`;
+		}
+		return columns;
 	}
 
 	/** Resolve this model's connection (named via `static connection`, else default). */
