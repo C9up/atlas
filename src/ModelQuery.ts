@@ -717,6 +717,7 @@ export class Paginator<T> {
 		total: number;
 		perPage: number;
 		currentPage: number;
+		pageName: string;
 		lastPage: number;
 		firstPage: number;
 	};
@@ -724,14 +725,32 @@ export class Paginator<T> {
 	#queryString: Record<string, unknown> = {};
 	#metaKeys?: Record<string, string>;
 
+	/**
+	 * `base.pageName` is the query-string key that carries the page number in
+	 * the URLs this paginator builds (Lucid `paginate(page, perPage, pageName)`).
+	 * Two lists on one page each take their own, e.g. `users_page` and
+	 * `posts_page`. Defaults to `page`.
+	 */
 	constructor(
 		items: T[],
-		base: { total: number; perPage: number; currentPage: number },
+		base: {
+			total: number;
+			perPage: number;
+			currentPage: number;
+			pageName?: string;
+		},
 		metaKeys?: Record<string, string>,
 	) {
 		this.items = items;
 		const lastPage = Math.max(1, Math.ceil(base.total / base.perPage));
-		this.meta = { ...base, lastPage, firstPage: 1 };
+		this.meta = {
+			total: base.total,
+			perPage: base.perPage,
+			currentPage: base.currentPage,
+			pageName: base.pageName ?? "page",
+			lastPage,
+			firstPage: 1,
+		};
 		this.#metaKeys = metaKeys;
 	}
 
@@ -752,6 +771,10 @@ export class Paginator<T> {
 	/** The current page number. */
 	get currentPage(): number {
 		return this.meta.currentPage;
+	}
+	/** The query-string key carrying the page number (Lucid `pageName`). */
+	get pageName(): string {
+		return this.meta.pageName;
 	}
 	/** The last page number. */
 	get lastPage(): number {
@@ -812,7 +835,7 @@ export class Paginator<T> {
 		const params = new URLSearchParams();
 		for (const [k, v] of Object.entries(this.#queryString))
 			params.set(k, String(v));
-		params.set("page", String(page));
+		params.set(this.meta.pageName, String(page));
 		return `${this.#baseUrl}?${params.toString()}`;
 	}
 
@@ -5376,8 +5399,15 @@ export class ModelQuery<T extends BaseEntity> {
 
 	// === Story 29.10 — pagination =====================================================================
 
-	/** Offset-based paginator. */
-	async paginate(page: number, perPage = 20): Promise<Paginator<T>> {
+	/**
+	 * Offset-based paginator. `pageName` is the query-string key the page URLs
+	 * carry the page number in (Lucid parity), `page` by default.
+	 */
+	async paginate(
+		page: number,
+		perPage = 20,
+		pageName = "page",
+	): Promise<Paginator<T>> {
 		const { page: p, perPage: pp } = normalizePage(page, perPage);
 		// Adonis Lucid hook order:
 		//   beforePaginate([countQuery, query]) → beforeFetch(query)
@@ -5434,7 +5464,7 @@ export class ModelQuery<T extends BaseEntity> {
 			: undefined;
 		const paginator = new Paginator<T>(
 			items,
-			{ total, perPage: pp, currentPage: p },
+			{ total, perPage: pp, currentPage: p, pageName },
 			metaKeys,
 		);
 		// Lucid: afterPaginate(paginator) then afterFetch(rows).

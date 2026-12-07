@@ -2971,9 +2971,14 @@ export class DatabaseQueryBuilder<T = Record<string, unknown>> {
 
 	/**
 	 * Offset paginate the current query (Lucid/Knex `paginate`). Runs a COUNT over
-	 * the WHERE, then the page slice, and returns a {@link Paginator}.
+	 * the WHERE, then the page slice, and returns a {@link Paginator}. `pageName`
+	 * is the query-string key its page URLs use, `page` by default.
 	 */
-	async paginate(page: number, perPage = 20): Promise<Paginator<T>> {
+	async paginate(
+		page: number,
+		perPage = 20,
+		pageName = "page",
+	): Promise<Paginator<T>> {
 		const { page: p, perPage: pp } = normalizePage(page, perPage);
 		// COUNT over the WHERE only — ignore limit/offset/orderBy (they don't apply
 		// to a total). Built directly so paginate() doesn't disturb builder state.
@@ -3023,7 +3028,12 @@ export class DatabaseQueryBuilder<T = Record<string, unknown>> {
 		this.#offset = (p - 1) * pp;
 		try {
 			const items = await this.exec();
-			return new Paginator<T>(items, { total, perPage: pp, currentPage: p });
+			return new Paginator<T>(items, {
+				total,
+				perPage: pp,
+				currentPage: p,
+				pageName,
+			});
 		} finally {
 			this.#limit = previousLimit;
 			this.#offset = previousOffset;

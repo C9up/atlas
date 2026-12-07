@@ -124,6 +124,7 @@ export class CamelCaseNamingStrategy implements NamingStrategy {
 			total: "total",
 			perPage: "per_page",
 			currentPage: "current_page",
+			pageName: "page_name",
 			lastPage: "last_page",
 			firstPage: "first_page",
 			firstPageUrl: "first_page_url",

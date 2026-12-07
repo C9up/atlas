@@ -104,6 +104,27 @@ describe("atlas > pagination never drops the LIMIT", () => {
 		expect(rows.map((r) => Number(r.id))).toEqual([11, 12, 13, 14, 15]);
 	});
 
+	it("paginate takes a third pageName argument on both builders", async () => {
+		const users = await repo
+			.query()
+			.orderBy("id")
+			.paginate(2, 10, "users_page");
+		const posts = await db
+			.from("w")
+			.orderBy("id")
+			.paginate(1, 25, "posts_page");
+		users.baseUrl("/dash").queryString({ posts_page: posts.currentPage });
+		posts.baseUrl("/dash").queryString({ users_page: users.currentPage });
+		expect(users.pageName).toBe("users_page");
+		expect(users.getNextPageUrl()).toBe("/dash?posts_page=1&users_page=3");
+		expect(posts.pageName).toBe("posts_page");
+		expect(posts.getNextPageUrl()).toBe("/dash?users_page=2&posts_page=2");
+		expect(users.toJSON().meta.page_name).toBe("users_page");
+		const plain = await repo.query().paginate(1, 10);
+		expect(plain.pageName).toBe("page");
+		expect(plain.baseUrl("/w").getUrl(2)).toBe("/w?page=2");
+	});
+
 	it("the meta of a page is finite", async () => {
 		const page = await repo.query().paginate(1, 7);
 		expect(page.meta).toMatchObject({

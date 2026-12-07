@@ -104,6 +104,43 @@ describe("atlas > Paginator URL helpers (Lucid parity)", () => {
 		expect(p.serialize().meta).toEqual(p.toJSON().meta);
 	});
 
+	it("getUrl uses the paginator's pageName, `page` by default", () => {
+		expect(page2().pageName).toBe("page");
+		const users = new Paginator<{ id: number }>([{ id: 1 }], {
+			total: 25,
+			perPage: 10,
+			currentPage: 2,
+			pageName: "users_page",
+		})
+			.baseUrl("/dashboard")
+			.queryString({ posts_page: 4 });
+		expect(users.pageName).toBe("users_page");
+		expect(users.getUrl(3)).toBe("/dashboard?posts_page=4&users_page=3");
+		expect(users.getNextPageUrl()).toBe("/dashboard?posts_page=4&users_page=3");
+		expect(users.getPreviousPageUrl()).toBe(
+			"/dashboard?posts_page=4&users_page=1",
+		);
+	});
+
+	it("serializes pageName through the naming strategy's meta keys", () => {
+		const keys = new CamelCaseNamingStrategy().paginationMetaKeys();
+		expect(keys.pageName).toBe("page_name");
+		const p = new Paginator<{ id: number }>(
+			[{ id: 1 }],
+			{ total: 25, perPage: 10, currentPage: 2, pageName: "posts_page" },
+			keys,
+		).baseUrl("/u");
+		expect(p.toJSON().meta.page_name).toBe("posts_page");
+		expect(p.toJSON().meta.next_page_url).toBe("/u?posts_page=3");
+		expect(p.serialize().meta.page_name).toBe("posts_page");
+		const unmapped = new Paginator<{ id: number }>([], {
+			total: 0,
+			perPage: 10,
+			currentPage: 1,
+		});
+		expect(unmapped.toJSON().meta.pageName).toBe("page");
+	});
+
 	it("remaps meta key names via paginationMetaKeys (Lucid parity)", () => {
 		const p = new Paginator<{ id: number }>(
 			[{ id: 1 }],
