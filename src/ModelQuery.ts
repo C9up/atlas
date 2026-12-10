@@ -15,7 +15,6 @@ import {
 	cherryPick,
 	type DomainEvent,
 	entityClassFrom,
-	REPO_REF,
 } from "./BaseEntity.js";
 // Value import used only inside method bodies (preload hydration) — the
 // BaseRepository ↔ ModelQuery cycle resolves at runtime, after both are defined.
@@ -107,7 +106,6 @@ import {
 } from "./query/native.js";
 import { comparisonTail, negateOperator } from "./query/operators.js";
 import { RawSql, RefSql } from "./query/QueryBuilder.js";
-import { snakeToCamel } from "./utils/casing.js";
 
 /**
  * Comparison operators allowed in `whereExpr`'s raw 4-arg form (where
@@ -3990,10 +3988,6 @@ export class ModelQuery<T extends BaseEntity> {
 		// static table / naming strategy when the decorator hasn't run.
 		const relatedMeta = ensureEntityMetadata(relatedClass);
 
-		// Resolve row keys against declared column metadata, NOT `in entity` —
-		// entities using Adonis' `declare field: T` pattern have no own-properties
-		// on a freshly constructed instance, so `key in entity` is always false and
-		// every column would be silently dropped. Mirrors `BaseRepository.#hydrate`.
 		// For m2m the pivot's otherKey references `relatedKey` (default the related
 		// PK); the load must filter/index rows by THAT column, not always the PK.
 		const relatedPkName =
@@ -4002,19 +3996,6 @@ export class ModelQuery<T extends BaseEntity> {
 				: undefined) ??
 			getPrimaryKey(relatedClass) ??
 			"id";
-		const validColumns = new Set<string>();
-		// Reverse map (db column → property) so an explicit `@Column({ columnName })`
-		// on the related entity hydrates correctly — mirrors `BaseRepository.#hydrate`.
-		const byDbName = new Map<string, string>();
-		// Capture the related model's `@Column({ consume })` adapters + its date
-		// columns so preloaded rows hydrate identically to a direct query — dates
-		// become Chronos DateTime, decimal/etc adapters run. Without this, a
-		// preloaded relation left column values raw (Lucid parity bug + a runtime
-		// footgun for getters/serializers/hooks). Mirrors BaseRepository.#applyConsume.
-		const consumes = new Map<
-			string,
-			(v: unknown, attribute?: string, model?: unknown) => unknown
-		>();
 		// The related PK may be multi-word (postId -> post_id) or columnName-mapped;
 		// its DB column name is what the WHERE + row indexing must use.
 		const relatedPkDb = columnOfProperty(relatedClass, relatedPkName);
@@ -4030,34 +4011,13 @@ export class ModelQuery<T extends BaseEntity> {
 			}
 			return out;
 		};
-		for (const col of getColumnMetadata(relatedClass)) {
-			const db = columnNameOf(relatedClass, col);
-			validColumns.add(col.propertyKey);
-			validColumns.add(db);
-			byDbName.set(db, col.propertyKey);
-			if (col.consume) consumes.set(col.propertyKey, col.consume);
-		}
-		validColumns.add(relatedPkName);
-		validColumns.add(relatedPkDb);
-		const dateCols = getDateColumnConfig(relatedClass);
-		const consumeValue = (
-			prop: string,
-			value: unknown,
-			model?: unknown,
-		): unknown => {
-			const c = consumes.get(prop);
-			// Adonis Lucid signature: (value, attribute, model).
-			if (c) return c(value, prop, model);
-			if (dateCols[prop] && value != null)
-				return dateTimeAtlasAdapter.consume(value);
-			return value;
-		};
 
-		// A repository for the related model so preloaded instances are hydrated with
-		// the SAME lifecycle state as a direct query: `$isPersisted`/not-`$isNew`,
-		// not-`$isLocal`, a clean dirty snapshot, and a REPO_REF backing
-		// refresh()/fresh()/load()/related(). Without this a preloaded relation
-		// looked $isNew/$isLocal/$dirty and a later save() over-updated it.
+		// A repository for the related model so preloaded instances are hydrated
+		// exactly as a direct query hydrates them: the same row mapping (declared
+		// columns through their consume adapters, an undeclared key in
+		// `$extras`, as Lucid's `$consumeAdapterResult` does for related rows
+		// too), `$isPersisted`/not-`$isNew`, not-`$isLocal`, a clean dirty
+		// snapshot, and a REPO_REF backing refresh()/fresh()/load()/related().
 		// The scope travels with it, so the preloaded entities' own load() /
 		// related() stay inside it.
 		const relatedRepo = new BaseRepository(relatedClass, this.#db, {
@@ -4067,31 +4027,8 @@ export class ModelQuery<T extends BaseEntity> {
 		// Propagate the domain-event bus so save()/create() from a preloaded relation
 		// still dispatch events (a fresh repo has none by default).
 		relatedRepo.onDomainEvents = this.#onDomainEvents;
-		const hydrate = (row: Record<string, unknown>): BaseEntity => {
-			const entity = new relatedClass();
-			for (const [key, value] of Object.entries(row)) {
-				const camelKey = snakeToCamel(key);
-				const targetKey =
-					byDbName.get(key) ??
-					(validColumns.has(camelKey)
-						? camelKey
-						: validColumns.has(key)
-							? key
-							: null);
-				if (targetKey !== null)
-					entity.setProp(targetKey, consumeValue(targetKey, value, entity));
-			}
-			// Freeze the clean snapshot + mark persisted/from-DB, and back-reference
-			// the related repo (mirrors BaseRepository.#hydrate).
-			entity.markAsPersisted();
-			entity.markAsFromDatabase();
-			Object.defineProperty(entity, REPO_REF, {
-				value: relatedRepo,
-				enumerable: false,
-				configurable: true,
-			});
-			return entity;
-		};
+		const hydrate = (row: Record<string, unknown>): BaseEntity =>
+			relatedRepo.hydrate(row);
 
 		const ctx: PreloadContext = {
 			fetched: false,

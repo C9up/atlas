@@ -2255,6 +2255,16 @@ export class BaseRepository<T extends BaseEntity> {
 	}
 
 	/**
+	 * Build a persisted entity from a row the database returned, as every query
+	 * of this repository does (Lucid `$createFromAdapterResult`). Used by
+	 * preloads, which load the related rows themselves; not normally called
+	 * directly.
+	 */
+	hydrate(row: Row): T {
+		return this.#hydrate(row);
+	}
+
+	/**
 	 * Re-read the entity's row from the database and mutate the instance in place.
 	 * Used by `entity.refresh()` — not normally called directly.
 	 *
