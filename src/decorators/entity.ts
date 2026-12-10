@@ -628,45 +628,41 @@ function addRelation(target: object, relation: RelationMetadata): void {
 	Reflect.defineMetadata(RELATIONS_KEY, relations, target);
 }
 
-/** Get entity metadata for a class. */
+/**
+ * Get the entity metadata of a class: its own `@Entity` (or the one synthesized
+ * by {@link ensureEntityMetadata}), never a parent's. A table is not inherited.
+ */
 export function getEntityMetadata(
 	target: Constructor,
 ): EntityMetadata | undefined {
-	return Reflect.getMetadata(ENTITY_KEY, target);
+	return Reflect.getOwnMetadata(ENTITY_KEY, target);
 }
 
 /**
  * Return the class's `@Entity` metadata, SYNTHESIZING it when the decorator is
- * absent: the table name is inferred from the class name via the naming strategy
- * (or an explicit `static table`). AdonisJS Lucid parity — a model needs no
- * explicit `@Entity('table')`. Used by both `BaseModel` and the `BaseRepository`
- * constructor so the Data-Mapper and Active-Record paths share one convention.
+ * absent: an explicit `static table` declared on the class, else the table
+ * name the naming strategy derives from the class name. AdonisJS Lucid parity
+ * — a model needs no explicit `@Entity('table')`. Used by both `BaseModel` and
+ * the `BaseRepository` constructor so the Data-Mapper and Active-Record paths
+ * share one convention.
+ *
+ * The table is never inherited, as Lucid defines it on every model at boot: a
+ * subclass without its own `@Entity` or `static table` gets the name of its
+ * own class, not its parent's table. Read up the prototype chain, a subclass
+ * ran every query against its parent's table.
  */
 export function ensureEntityMetadata(target: Constructor): EntityMetadata {
-	const own: EntityMetadata | undefined = Reflect.getOwnMetadata(
-		ENTITY_KEY,
-		target,
-	);
+	const own = getEntityMetadata(target);
 	if (own) return own;
-	// A `static table` declared on the class itself wins over metadata reached
-	// up the prototype chain. Otherwise a subclass mapping its own table read
-	// its parent's as soon as the parent had booted first, and every query of
-	// the subclass ran against the parent's table.
-	const ownTable: unknown = Object.getOwnPropertyDescriptor(
-		target,
-		"table",
-	)?.value;
-	if (typeof ownTable === "string") {
-		Entity(ownTable)(target);
-		return { tableName: ownTable };
-	}
-	const existing = getEntityMetadata(target);
-	if (existing) return existing;
-	const declared: unknown = Reflect.get(target, "table");
-	const staticTable = typeof declared === "string" ? declared : undefined;
-	const table = staticTable ?? getNamingStrategy(target).tableName(target.name);
-	Entity(table)(target);
-	return getEntityMetadata(target) ?? { tableName: table };
+	const ownTable: unknown = Object.hasOwn(target, "table")
+		? Reflect.get(target, "table")
+		: undefined;
+	const tableName =
+		typeof ownTable === "string"
+			? ownTable
+			: getNamingStrategy(target).tableName(target.name);
+	Entity(tableName)(target);
+	return { tableName };
 }
 
 /**

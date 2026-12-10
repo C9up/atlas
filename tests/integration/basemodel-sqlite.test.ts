@@ -4,7 +4,13 @@ import {
 	type AsyncDatabaseConnection,
 	createNapiConnection,
 } from "../../src/adapters/NapiDbAdapter.js";
-import { BaseModel, Column, PrimaryKey, transaction } from "../../src/index.js";
+import {
+	BaseModel,
+	Column,
+	Entity,
+	PrimaryKey,
+	transaction,
+} from "../../src/index.js";
 import { clearDb, setDb } from "../../src/services/db.js";
 
 /** The first row of a result the query is expected to return at least one of. */
@@ -26,6 +32,18 @@ class Gadget extends Widget {
 	static override table = "gadgets";
 }
 
+// Neither @Entity nor a static table: its table comes from its own class name.
+class Gizmo extends Widget {}
+
+@Entity("parts")
+class Part extends BaseModel {
+	@PrimaryKey() declare id: string;
+	@Column() declare name: string;
+}
+
+// Its parent's @Entity table is not inherited either.
+class Spare extends Part {}
+
 let conn: AsyncDatabaseConnection;
 
 beforeAll(async () => {
@@ -33,9 +51,16 @@ beforeAll(async () => {
 	await conn.execute(
 		"CREATE TABLE widgets (id TEXT PRIMARY KEY, name TEXT, kind TEXT)",
 	);
-	await conn.execute(
-		"CREATE TABLE gadgets (id TEXT PRIMARY KEY, name TEXT, kind TEXT)",
-	);
+	for (const table of ["gadgets", "gizmos"]) {
+		await conn.execute(
+			`CREATE TABLE ${table} (id TEXT PRIMARY KEY, name TEXT, kind TEXT)`,
+		);
+	}
+	for (const table of ["parts", "spares"]) {
+		await conn.execute(
+			`CREATE TABLE ${table} (id TEXT PRIMARY KEY, name TEXT)`,
+		);
+	}
 	setDb(conn);
 });
 
@@ -134,6 +159,24 @@ describe("atlas > BaseModel (Active Record façade, sqlite)", () => {
 		expect(gadgets.map((r) => r.id)).toEqual(["g1"]);
 		expect(widgets.map((r) => r.id)).toEqual(["w1"]);
 		expect((await Gadget.all()).map((g) => g.id)).toEqual(["g1"]);
+	});
+
+	it("a subclass without a table of its own maps its own class, not its parent's table", async () => {
+		await Widget.truncate();
+		await Widget.create({ id: "w1", name: "parent", kind: "a" });
+		await Gizmo.create({ id: "z1", name: "child", kind: "b" });
+		await Part.create({ id: "p1", name: "parent" });
+		await Spare.create({ id: "s1", name: "child" });
+		const ids = async (table: string) =>
+			(await conn.query<{ id: string }>(`SELECT id FROM ${table}`)).map(
+				(r) => r.id,
+			);
+		expect(await ids("gizmos")).toEqual(["z1"]);
+		expect(await ids("widgets")).toEqual(["w1"]);
+		expect(await ids("spares")).toEqual(["s1"]);
+		expect(await ids("parts")).toEqual(["p1"]);
+		expect((await Gizmo.all()).map((g) => g.id)).toEqual(["z1"]);
+		expect(Spare.$getColumnAlias("id")).toBe("spares_id");
 	});
 
 	it("save() throws on a deleted instance (Lucid $isDeleted guard)", async () => {
