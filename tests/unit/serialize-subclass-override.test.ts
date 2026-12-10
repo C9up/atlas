@@ -61,6 +61,60 @@ describe("atlas > a subclass's column serialize options win over its parent's", 
 	});
 });
 
+describe("atlas > a subclass redeclaring a column without options takes the defaults", () => {
+	class Member extends BaseEntity {
+		@PrimaryKey() declare id: number;
+		@Column({ serializeAs: null }) declare email: string;
+		@Column({ serializeAs: "label" }) declare name: string;
+		@Column({ serialize: (v: unknown) => String(v).toUpperCase() })
+		declare city: string;
+	}
+
+	class PublicMember extends Member {
+		@Column() declare email: string;
+		@Column() declare name: string;
+		@Column() declare city: string;
+	}
+
+	// Explicit options on one property survive the bare Column() that
+	// @PrimaryKey adds, in either decorator order.
+	class KeyedAfter extends BaseEntity {
+		@PrimaryKey() @Column({ serializeAs: "key" }) declare id: number;
+	}
+	class KeyedBefore extends BaseEntity {
+		@Column({ serializeAs: "key" }) @PrimaryKey() declare id: number;
+	}
+
+	function fill<T extends Member>(member: T): T {
+		member.id = 1;
+		member.email = "a@b.c";
+		member.name = "ann";
+		member.city = "paris";
+		return member;
+	}
+
+	it("no longer hides, renames or transforms like the parent", () => {
+		expect(fill(new PublicMember()).toJSON()).toEqual({
+			id: 1,
+			email: "a@b.c",
+			name: "ann",
+			city: "paris",
+		});
+		expect(fill(new Member()).toJSON()).toEqual({
+			id: 1,
+			label: "ann",
+			city: "PARIS",
+		});
+	});
+
+	it("keeps an explicit serializeAs next to @PrimaryKey in either order", () => {
+		for (const keyed of [new KeyedAfter(), new KeyedBefore()]) {
+			keyed.id = 7;
+			expect(keyed.toJSON()).toEqual({ key: 7 });
+		}
+	});
+});
+
 describe("atlas > a subclass's date column declaration wins over its parent's", () => {
 	class Event extends BaseEntity {
 		@PrimaryKey() declare id: number;

@@ -246,22 +246,31 @@ function ColumnBase(options?: ColumnOptions): PropertyDecorator {
 
 		// Register serialize overrides on a separate map read by BaseEntity.toJSON.
 		// Stored per-class so subclasses can override a parent's serializeAs.
+		// Every column the class declares gets an entry, an empty one when no
+		// option is given: like Lucid's $addColumn, which rebuilds the whole
+		// definition, a subclass redeclaring a column takes its own defaults
+		// instead of its parent's explicit serializeAs or serialize. An empty
+		// entry never replaces an explicit one of the same class, so @PrimaryKey
+		// (which calls Column()) and @Column({ serializeAs }) on one property
+		// combine in either order.
+		const serializeMap: Record<string, ColumnSerializeConfig> =
+			Reflect.getOwnMetadata(COLUMN_SERIALIZE_KEY, target.constructor) ?? {};
 		if (
 			options?.serializeAs !== undefined ||
 			options?.serialize !== undefined
 		) {
-			const serializeMap: Record<string, ColumnSerializeConfig> =
-				Reflect.getOwnMetadata(COLUMN_SERIALIZE_KEY, target.constructor) ?? {};
 			serializeMap[key] = {
 				serializeAs: options.serializeAs,
 				serialize: options.serialize,
 			};
-			Reflect.defineMetadata(
-				COLUMN_SERIALIZE_KEY,
-				serializeMap,
-				target.constructor,
-			);
+		} else if (!Object.hasOwn(serializeMap, key)) {
+			serializeMap[key] = {};
 		}
+		Reflect.defineMetadata(
+			COLUMN_SERIALIZE_KEY,
+			serializeMap,
+			target.constructor,
+		);
 	};
 }
 
