@@ -15,6 +15,10 @@ import {
 	E_NO_INTERACTIVE_TRANSACTION,
 	E_UNMANAGED_DB_CONNECTION,
 } from "./errors.js";
+import {
+	defaultNamingStrategy,
+	type NamingStrategy,
+} from "./naming/NamingStrategy.js";
 import { getConnection, getDb } from "./services/db.js";
 import type { TransactionClient } from "./Transaction.js";
 import { isTransactionClient } from "./utils/transactionBrand.js";
@@ -82,6 +86,14 @@ export abstract class BaseModel extends BaseEntity {
 	 * set its own uses its own table, since the prefix stands for a table.
 	 */
 	static columnAliasPrefix?: string;
+	/**
+	 * The naming strategy of this model (AdonisJS `static namingStrategy`):
+	 * table, column, serialized and relation key names. Inherited: set it on
+	 * `BaseModel`, or on an app base model, to apply it to every model below;
+	 * a subclass that sets its own wins. Read when a name is needed, so a
+	 * strategy assigned after the class bodies still applies.
+	 */
+	static namingStrategy: NamingStrategy = defaultNamingStrategy;
 
 	/**
 	 * Ensure `@Entity` metadata exists — infer the table name from the class name

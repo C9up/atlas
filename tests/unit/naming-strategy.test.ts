@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { describe, expect, it } from "vitest";
 import { BaseEntity } from "../../src/BaseEntity.js";
+import { BaseModel } from "../../src/BaseModel.js";
 import {
 	defaultRelationForeignKey,
 	Entity,
@@ -105,6 +106,30 @@ describe("atlas > getNamingStrategy", () => {
 
 	it("walks the prototype chain to inherit the parent's override", () => {
 		expect(getNamingStrategy(Inherits)).toBe(Custom.namingStrategy);
+	});
+});
+
+describe("atlas > BaseModel.namingStrategy", () => {
+	class AppTables extends CamelCaseNamingStrategy {
+		override tableName(className: string): string {
+			return `app_${super.tableName(className)}`;
+		}
+	}
+
+	// An app base model sets the strategy without redeclaring the member.
+	abstract class AppModel extends BaseModel {}
+	AppModel.namingStrategy = new AppTables();
+
+	class Invoice extends AppModel {
+		@PrimaryKey() declare id: number;
+	}
+
+	it("carries the default strategy, and one set on an app base model applies below it", () => {
+		expect(BaseModel.namingStrategy).toBe(defaultNamingStrategy);
+		// BaseModel's default is further up the chain than AppModel's: it
+		// must not shadow it.
+		expect(getNamingStrategy(Invoice)).toBe(AppModel.namingStrategy);
+		expect(Invoice.$getColumnAlias("id")).toBe("app_invoices_id");
 	});
 });
 

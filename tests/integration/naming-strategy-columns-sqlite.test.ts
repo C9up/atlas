@@ -32,7 +32,7 @@ class PascalColumns extends CamelCaseNamingStrategy {
 
 class Pet extends BaseModel {
 	static override table = "pets";
-	static namingStrategy = new PascalColumns();
+	static override namingStrategy = new PascalColumns();
 	@PrimaryKey() declare id: number;
 	@Column() declare personId: number;
 	@Column() declare petName: string;
@@ -40,7 +40,7 @@ class Pet extends BaseModel {
 
 class Person extends BaseModel {
 	static override table = "people";
-	static namingStrategy = new PascalColumns();
+	static override namingStrategy = new PascalColumns();
 	@PrimaryKey() declare id: number;
 	@Column() declare fullName: string;
 	@Column({ columnName: "mail" }) declare emailAddress: string;
@@ -50,7 +50,7 @@ class Person extends BaseModel {
 // The strategy is assigned after the class body, once the decorators have run.
 class LateBadge extends BaseModel {
 	static override table = "late_badges";
-	static namingStrategy: NamingStrategy = defaultNamingStrategy;
+	static override namingStrategy: NamingStrategy = defaultNamingStrategy;
 	@PrimaryKey() declare id: number;
 	@Column() declare badgeLabel: string;
 }
@@ -66,7 +66,7 @@ class Stamp extends BaseModel {
 }
 class LegacyStamp extends Stamp {
 	static override table = "legacy_stamps";
-	static namingStrategy = new PascalColumns();
+	static override namingStrategy = new PascalColumns();
 	@Column() declare badgeCode: string;
 }
 
