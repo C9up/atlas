@@ -732,10 +732,29 @@ export function columnNameOf(
 ): string {
 	return (
 		column.columnName ||
-		getNamingStrategy(declaringClassOf(target, column.propertyKey)).columnName(
-			column.propertyKey,
-		)
+		getNamingStrategy(
+			declaringClassOf(target, column.propertyKey, declaresColumn),
+		).columnName(column.propertyKey)
 	);
+}
+
+/**
+ * The key a declared column or `@computed` property serializes under when no
+ * explicit `serializeAs` names one: the naming strategy's `serializedName()`
+ * (Lucid's default for `serializeAs`). Resolved like {@link columnNameOf}: on
+ * the class that declared the property, when the name is needed.
+ */
+export function serializedNameOf(
+	target: Constructor,
+	property: string,
+): string {
+	return getNamingStrategy(
+		declaringClassOf(
+			target,
+			property,
+			(level, p) => declaresColumn(level, p) || declaresComputed(level, p),
+		),
+	).serializedName(property);
 }
 
 /**
@@ -755,23 +774,38 @@ export function columnOfProperty(
 }
 
 /**
- * The class in `target`'s chain whose own `@Column` metadata declares
- * `property`, the closest one first (a subclass that redeclares a column owns
- * it). `target` itself when no class declares it.
+ * The class in `target`'s chain whose own metadata declares `property`, as
+ * `declares` tells, the closest one first (a subclass that redeclares a
+ * property owns it). `target` itself when no class declares it.
  */
-function declaringClassOf(target: Constructor, property: string): object {
+function declaringClassOf(
+	target: Constructor,
+	property: string,
+	declares: (level: object, property: string) => boolean,
+): object {
 	for (
 		let current: object | null = target;
 		current && current !== Function.prototype;
 		current = Object.getPrototypeOf(current)
 	) {
-		const own: ColumnMetadata[] | undefined = Reflect.getOwnMetadata(
-			COLUMNS_KEY,
-			current,
-		);
-		if (own?.some((c) => c.propertyKey === property)) return current;
+		if (declares(current, property)) return current;
 	}
 	return target;
+}
+
+/** Whether `level`'s own `@Column` metadata declares `property`. */
+function declaresColumn(level: object, property: string): boolean {
+	const own: ColumnMetadata[] | undefined = Reflect.getOwnMetadata(
+		COLUMNS_KEY,
+		level,
+	);
+	return own?.some((c) => c.propertyKey === property) ?? false;
+}
+
+/** Whether `level`'s own `@computed` metadata declares `property`. */
+function declaresComputed(level: object, property: string): boolean {
+	const own: string[] | undefined = Reflect.getOwnMetadata(COMPUTED_KEY, level);
+	return own?.includes(property) ?? false;
 }
 
 /**

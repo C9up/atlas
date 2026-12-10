@@ -17,6 +17,7 @@ import {
 	getDateColumnConfig,
 	getPrimaryKey,
 	getRelationMetadata,
+	serializedNameOf,
 } from "./decorators/entity.js";
 import {
 	addHook,
@@ -984,13 +985,18 @@ export class BaseEntity {
 		// Only DECLARED @column.date/dateTime columns get ISO'd — a business value
 		// object that happens to expose toISO() on a non-date column is left intact.
 		const dateCols = getDateColumnConfig(ctor);
+		const declared = new Set(getColumnMetadata(ctor).map((c) => c.propertyKey));
 		const result: Record<string, unknown> = {};
 		for (const key of Object.keys(this)) {
 			if (INTERNAL_KEYS.has(key)) continue;
 			if (relKeys.has(key)) continue; // handled by serializeRelations
 			const cfg = serializeConfig[key];
 			if (cfg?.serializeAs === null) continue; // explicit hide
-			const outKey = cfg?.serializeAs ?? key;
+			// An explicit `serializeAs` wins; a declared column otherwise takes
+			// the naming strategy's serialized name, as Lucid's does.
+			const outKey =
+				cfg?.serializeAs ??
+				(declared.has(key) ? serializedNameOf(ctor, key) : key);
 			const rawValue = this[key];
 			// A @column.dateTime value is a Chronos DateTime; serialize it to an ISO
 			// string (AdonisJS Lucid serializes date columns to ISO), unless an
@@ -1036,14 +1042,15 @@ export class BaseEntity {
 	}
 
 	/**
-	 * Serialize `@computed` getters only. Override to customize
-	 * (AdonisJS Lucid `serializeComputed`).
+	 * Serialize `@computed` getters only, each under the naming strategy's
+	 * serialized name. Override to customize (AdonisJS Lucid
+	 * `serializeComputed`).
 	 */
 	protected serializeComputed(): Record<string, unknown> {
 		const ctor = entityClassOf(this);
 		const result: Record<string, unknown> = {};
 		for (const prop of getComputedProperties(ctor)) {
-			result[prop] = this[prop];
+			result[serializedNameOf(ctor, prop)] = this[prop];
 		}
 		return result;
 	}

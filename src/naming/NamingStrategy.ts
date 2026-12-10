@@ -40,7 +40,10 @@ export interface NamingStrategy {
 	columnName(propertyName: string): string;
 	/** Reverse mapping — DB column back to the TS property. Used by hydrate. */
 	propertyName(columnName: string): string;
-	/** Serialized field name in `toJSON()`. Defaults to the property name. */
+	/**
+	 * Key of a column or `@computed` property in `toJSON()` when it gives no
+	 * `serializeAs` of its own. The default strategy keeps the property name.
+	 */
 	serializedName(propertyName: string): string;
 	/** Local key for a belongsTo/hasMany relation (usually the parent PK). */
 	relationLocalKey(kind: RelationKind, parentPk: string): string;
