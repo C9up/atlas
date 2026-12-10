@@ -9,7 +9,7 @@ import {
 	type AsyncDatabaseConnection,
 	createNapiConnection,
 } from "../../src/adapters/NapiDbAdapter.js";
-import { BaseModel, Column, PrimaryKey } from "../../src/index.js";
+import { BaseModel, Column, HasMany, PrimaryKey } from "../../src/index.js";
 import { clearDb, setDb } from "../../src/services/db.js";
 
 class Author extends BaseModel {
@@ -17,6 +17,7 @@ class Author extends BaseModel {
 	@PrimaryKey() declare id: number;
 	@Column() declare fullName: string;
 	@Column({ columnName: "mail_addr" }) declare email: string;
+	@HasMany(() => Book) declare books: Book[];
 }
 
 class Book extends BaseModel {
@@ -100,6 +101,53 @@ describe("atlas > BaseModel column alias selection", () => {
 				b_author_id: 1,
 				b_full_name: "Dune",
 			},
+		]);
+	});
+
+	it("hydrates a model from its aliased columns", async () => {
+		const author = await Author.query()
+			.select(Author.columnsForSelect())
+			.firstOrFail();
+		expect(author.id).toBe(1);
+		expect(author.fullName).toBe("Ann");
+		expect(author.email).toBe("ann@x.test");
+		expect(author.$extras).toEqual({});
+		expect(author.$isPersisted).toBe(true);
+	});
+
+	it("hydrates from aliases built on a custom columnAliasPrefix", async () => {
+		const book = await Book.query()
+			.select(Book.columnsForSelect())
+			.firstOrFail();
+		expect(book.id).toBe(7);
+		expect(book.authorId).toBe(1);
+		expect(book.fullName).toBe("Dune");
+		expect(book.$extras).toEqual({});
+	});
+
+	it("hydrates the model side of a join, the joined side going to $extras", async () => {
+		const author = await Author.query()
+			.select(Author.columnsForSelect(), Book.columnsForSelect())
+			.join("books", "authors.id", "books.author_id")
+			.firstOrFail();
+		expect(author.id).toBe(1);
+		expect(author.fullName).toBe("Ann");
+		expect(author.email).toBe("ann@x.test");
+		expect(author.$extras).toEqual({
+			b_id: 7,
+			b_author_id: 1,
+			b_full_name: "Dune",
+		});
+	});
+
+	it("hydrates aliased rows on both sides of a preload", async () => {
+		const author = await Author.query()
+			.select(Author.columnsForSelect())
+			.preload("books", (q) => q.select(Book.columnsForSelect()))
+			.firstOrFail();
+		expect(author.fullName).toBe("Ann");
+		expect(author.books.map((b) => [b.id, b.authorId, b.fullName])).toEqual([
+			[7, 1, "Dune"],
 		]);
 	});
 });

@@ -739,6 +739,38 @@ export function columnNameOf(
 }
 
 /**
+ * The alias of a column of `target` (AdonisJS `$getColumnAlias`):
+ * `<columnAliasPrefix or table>_<columnName>`. The prefix is read off the class
+ * itself, never up the prototype chain: Lucid redefines it on every model at
+ * boot, so a parent's does not leak into a subclass that maps another table.
+ */
+export function columnAliasOf(target: Constructor, columnName: string): string {
+	const own: unknown = Object.getOwnPropertyDescriptor(
+		target,
+		"columnAliasPrefix",
+	)?.value;
+	const prefix =
+		typeof own === "string" ? own : ensureEntityMetadata(target).tableName;
+	return `${prefix}_${columnName}`;
+}
+
+/**
+ * The column of each declared column of `target`, keyed by its alias
+ * ({@link columnAliasOf}), so a row selected through `columnsForSelect()`
+ * hydrates onto the properties (Lucid `$keys.columnAliasesToAttributes`).
+ */
+export function columnAliasesToColumns(
+	target: Constructor,
+): Map<string, string> {
+	const byAlias = new Map<string, string>();
+	for (const column of getColumnMetadata(target)) {
+		const columnName = columnNameOf(target, column);
+		byAlias.set(columnAliasOf(target, columnName), columnName);
+	}
+	return byAlias;
+}
+
+/**
  * The key a declared column or `@computed` property serializes under when no
  * explicit `serializeAs` names one: the naming strategy's `serializedName()`
  * (Lucid's default for `serializeAs`). Resolved like {@link columnNameOf}: on

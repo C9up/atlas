@@ -5,6 +5,7 @@ import type {
 import { BaseEntity } from "./BaseEntity.js";
 import { BaseRepository, type DatabaseConnection } from "./BaseRepository.js";
 import {
+	columnAliasOf,
 	columnNameOf,
 	ensureEntityMetadata,
 	getColumnMetadata,
@@ -113,16 +114,7 @@ export abstract class BaseModel extends BaseEntity {
 		this: ModelClass<T>,
 		columnName: string,
 	): string {
-		// Read off the class itself, never up the prototype chain: Lucid
-		// redefines the prefix on every model at boot, so a parent's does not
-		// leak into a subclass that maps another table.
-		const own: unknown = Object.getOwnPropertyDescriptor(
-			this,
-			"columnAliasPrefix",
-		)?.value;
-		const prefix =
-			typeof own === "string" ? own : ensureEntityMetadata(this).tableName;
-		return `${prefix}_${columnName}`;
+		return columnAliasOf(this, columnName);
 	}
 
 	/**

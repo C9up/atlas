@@ -27,6 +27,7 @@ import {
 } from "./BaseRepository.js";
 import {
 	belongsToOwnerKey,
+	columnAliasesToColumns,
 	columnNameOf,
 	columnOfProperty,
 	defaultRelationForeignKey,
@@ -4017,6 +4018,18 @@ export class ModelQuery<T extends BaseEntity> {
 		// The related PK may be multi-word (postId -> post_id) or columnName-mapped;
 		// its DB column name is what the WHERE + row indexing must use.
 		const relatedPkDb = columnOfProperty(relatedClass, relatedPkName);
+		// A preload callback may select the related columns through
+		// `columnsForSelect()`. Each aliased value is named by its column again,
+		// so the rows are matched to their parents and hydrated like plain ones
+		// (Lucid matches on the attributes the aliases hydrate).
+		const aliasToColumn = columnAliasesToColumns(relatedClass);
+		const unalias = (row: Record<string, unknown>): Record<string, unknown> => {
+			const out: Record<string, unknown> = {};
+			for (const [key, value] of Object.entries(row)) {
+				out[aliasToColumn.get(key) ?? key] = value;
+			}
+			return out;
+		};
 		for (const col of getColumnMetadata(relatedClass)) {
 			const db = columnNameOf(relatedClass, col);
 			validColumns.add(col.propertyKey);
@@ -4092,9 +4105,9 @@ export class ModelQuery<T extends BaseEntity> {
 			hydrate,
 			runInQuery: (table, column, values, owner) =>
 				this.#runInQuery(table, column, values, [], owner),
-			runRelationQuery: (column, values) => {
+			runRelationQuery: async (column, values) => {
 				ctx.fetched = true;
-				return this.#runRelationQuery(
+				const rows = await this.#runRelationQuery(
 					relatedMeta.tableName,
 					relatedClass,
 					column,
@@ -4102,6 +4115,7 @@ export class ModelQuery<T extends BaseEntity> {
 					relation,
 					this.#preloads.get(relationName),
 				);
+				return rows.map(unalias);
 			},
 			nestedCallback: this.#preloads.get(relationName),
 		};

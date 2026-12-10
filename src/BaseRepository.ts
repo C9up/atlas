@@ -24,6 +24,7 @@ import type {
 import { entityClassFrom, REPO_REF } from "./BaseEntity.js";
 import {
 	belongsToOwnerKey,
+	columnAliasesToColumns,
 	columnNameOf,
 	columnOfProperty,
 	type DateColumnConfig,
@@ -331,6 +332,7 @@ export class BaseRepository<T extends BaseEntity> {
 	#validColumns: Set<string>;
 	#columnMap: Map<string, string>; // property/db name → resolved db column (cached)
 	#columnByDbName: Map<string, string>; // resolved db column → property (for hydrate)
+	#columnByAlias: Map<string, string>; // `columnsForSelect()` alias -> db column (for hydrate)
 	#dateColumns: Record<string, DateColumnConfig>;
 	/**
 	 * Properties declared `@Column({ type: 'json' })` / `'jsonb'`.
@@ -470,6 +472,7 @@ export class BaseRepository<T extends BaseEntity> {
 			// where `snakeToCamel(db)` would otherwise mis-resolve an override).
 			this.#columnByDbName.set(db, prop);
 		}
+		this.#columnByAlias = columnAliasesToColumns(entityClass);
 		// PK is registered as a column too (via @PrimaryKey → Column), so the loop
 		// above already mapped it, honouring any columnName. Fall back for the rare
 		// PK declared outside the column metadata.
@@ -2186,14 +2189,17 @@ export class BaseRepository<T extends BaseEntity> {
 			// using Adonis' `declare field: T` pattern are not own-properties of
 			// a freshly constructed instance. The reverse db→property map is
 			// consulted first so an explicit `columnName` override resolves to the
-			// right property (where `snakeToCamel` alone would not).
-			const camelKey = snakeToCamel(key);
+			// right property (where `snakeToCamel` alone would not). A
+			// `columnsForSelect()` alias stands for its column; Lucid tries it
+			// before the column name too.
+			const column = this.#columnByAlias.get(key) ?? key;
+			const camelKey = snakeToCamel(column);
 			const targetKey =
-				this.#columnByDbName.get(key) ??
+				this.#columnByDbName.get(column) ??
 				(this.#validColumns.has(camelKey)
 					? camelKey
-					: this.#validColumns.has(key)
-						? key
+					: this.#validColumns.has(column)
+						? column
 						: null);
 			if (!targetKey) {
 				// A column the model does not declare goes to `$extras`, as Lucid
