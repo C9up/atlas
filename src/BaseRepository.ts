@@ -1093,12 +1093,7 @@ export class BaseRepository<T extends BaseEntity> {
 			// One returned row per entity written, in the same order.
 			const entity = entities[i];
 			if (entity === undefined) return;
-			for (const [k, v] of Object.entries(row)) {
-				const prop = this.#columnByDbName.get(k) ?? snakeToCamel(k);
-				// Run the DB value through consume so date columns come back as
-				// Chronos DateTime (not the raw ISO string) — mirrors #hydrate.
-				entity.setProp(prop, this.#applyConsume(prop, v, entity));
-			}
+			this.#consumeRow(entity, row);
 			entity.markAsPersisted();
 		});
 		return true;
@@ -2051,16 +2046,14 @@ export class BaseRepository<T extends BaseEntity> {
 		// callers see them on the entity without an extra `find()`. Mirrors
 		// `createMany`, where the multi-row path already does this.
 		if (result.row) {
-			for (const [k, v] of Object.entries(result.row)) {
-				const prop = this.#columnByDbName.get(k) ?? snakeToCamel(k);
-				// The model assigns its own PK: whatever the database returned for
-				// that column is not authoritative, and overwriting would change an
-				// id the app has already handed out.
-				if (prop === this.#primaryKey && this.#selfAssignsPrimaryKey())
-					continue;
-				// Consume so date columns hydrate to Chronos DateTime, not raw ISO.
-				entity.setProp(prop, this.#applyConsume(prop, v, entity));
-			}
+			// The model assigns its own PK: whatever the database returned for
+			// that column is not authoritative, and overwriting would change an
+			// id the app has already handed out.
+			this.#consumeRow(
+				entity,
+				result.row,
+				this.#selfAssignsPrimaryKey() ? this.#primaryKey : undefined,
+			);
 		} else if (this.#selfAssignsPrimaryKey()) {
 			// Nothing to hydrate — the id came from the app.
 		} else if (
@@ -2182,12 +2175,18 @@ export class BaseRepository<T extends BaseEntity> {
 		}
 	}
 
-	#hydrate(row: Record<string, unknown>): T {
-		const entity = new this.#entityClass();
+	/**
+	 * Write a row the database returned onto `entity` (Lucid
+	 * `$consumeAdapterResult`): a SELECTed row being hydrated as much as the
+	 * RETURNING row of an insert, so a key lands in the same place whichever
+	 * statement returned it. `skipProperty` is a property whose returned value
+	 * is not written.
+	 */
+	#consumeRow(entity: T, row: Row, skipProperty?: string): void {
 		for (const [key, value] of Object.entries(row)) {
-			// Resolve against declared column metadata, not `in entity` — fields
+			// Resolve against declared column metadata, not `in entity`: fields
 			// using Adonis' `declare field: T` pattern are not own-properties of
-			// a freshly constructed instance. The reverse db→property map is
+			// a freshly constructed instance. The reverse db->property map is
 			// consulted first so an explicit `columnName` override resolves to the
 			// right property (where `snakeToCamel` alone would not). A
 			// `columnsForSelect()` alias stands for its column; Lucid tries it
@@ -2204,17 +2203,23 @@ export class BaseRepository<T extends BaseEntity> {
 			if (!targetKey) {
 				// A column the model does not declare goes to `$extras`, as Lucid
 				// does (`this.$extras[key] = adapterResult[key]`). Dropping it lost
-				// every projected aggregate — `count('* as total')` computed the
+				// every projected aggregate: `count('* as total')` computed the
 				// value in SQL and then threw it away on the way back.
 				entity.setExtra(key, value);
 				continue;
 			}
+			if (targetKey === skipProperty) continue;
 			// Apply `@Column({ consume })` if declared on this property. Unlike the
 			// previous registry-based design, the callback receives every value
-			// including `null` / `undefined` — the user's `consume` is responsible
+			// including `null` / `undefined`; the user's `consume` is responsible
 			// for its own null-handling, matching Adonis Lucid's contract.
 			entity.setProp(targetKey, this.#applyConsume(targetKey, value, entity));
 		}
+	}
+
+	#hydrate(row: Record<string, unknown>): T {
+		const entity = new this.#entityClass();
+		this.#consumeRow(entity, row);
 		// Freeze the original snapshot — from now on, only columns changed AFTER
 		// hydration are considered dirty by `entity.$dirty`.
 		entity.markAsPersisted();
