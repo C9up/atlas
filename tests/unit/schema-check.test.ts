@@ -7,6 +7,7 @@ import "reflect-metadata";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	BaseEntity,
+	BaseModel,
 	Column,
 	checkSchema,
 	Entity,
@@ -52,6 +53,23 @@ class GhostModel extends BaseEntity {
 	@PrimaryKey() declare id: number;
 	@Column() declare name: string;
 }
+
+// No @Entity and never queried: the table comes from the naming strategy
+// (`tickets`), resolved only when the model boots or is checked.
+class Ticket extends BaseModel {
+	@PrimaryKey() declare id: number;
+	@Column() declare title: string;
+}
+
+// Maps `users` through the convention; the subclass declares no table of its
+// own, so at runtime it queries `admin_users`, not its parent's `users`.
+class User extends BaseModel {
+	@PrimaryKey() declare id: number;
+	@Column() declare email: string;
+	@Column() declare age: number;
+	@Column() declare createdAt: Date;
+}
+class AdminUser extends User {}
 
 describe("atlas > schema verification", () => {
 	let db: Database;
@@ -99,6 +117,36 @@ describe("atlas > schema verification", () => {
 		expect(findings).toHaveLength(1);
 		expect(findings[0]?.kind).toBe("missing-table");
 		expect(findings[0]?.table).toBe("ghosts");
+	});
+
+	it("checks a model without @Entity that has not booted against its convention table", async () => {
+		const findings = await checkSchema([Ticket], db, "sqlite");
+		expect(findings).toEqual([
+			expect.objectContaining({
+				entity: "Ticket",
+				kind: "missing-table",
+				table: "tickets",
+			}),
+		]);
+	});
+
+	it("checks a subclass without its own table against its own table, not its parent's", async () => {
+		expect(await checkSchema([User], db, "sqlite")).toEqual([]);
+		const findings = await checkSchema([AdminUser], db, "sqlite");
+		expect(findings).toEqual([
+			expect.objectContaining({
+				entity: "AdminUser",
+				kind: "missing-table",
+				table: "admin_users",
+			}),
+		]);
+	});
+
+	it("throws on a class that is not an entity class instead of skipping it", async () => {
+		class NotAModel {}
+		await expect(checkSchema([NotAModel], db, "sqlite")).rejects.toMatchObject({
+			code: "E_ATLAS_INVALID_ENTITY_CLASS",
+		});
 	});
 
 	it("introspectTable returns null for an unknown table", async () => {

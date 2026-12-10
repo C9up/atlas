@@ -17,13 +17,18 @@
  * Kept free of any `@c9up/ream` import — atlas stays framework-agnostic.
  */
 
+import { isEntityClass } from "../BaseEntity.js";
 import {
 	type ColumnMetadata,
 	columnNameOf,
+	ensureEntityMetadata,
 	getColumnMetadata,
-	getEntityMetadata,
 } from "../decorators/entity.js";
-import { E_ATLAS_INTERNAL, E_ATLAS_SCHEMA_MISMATCH } from "../errors.js";
+import {
+	E_ATLAS_INTERNAL,
+	E_ATLAS_INVALID_ENTITY_CLASS,
+	E_ATLAS_SCHEMA_MISMATCH,
+} from "../errors.js";
 import type { AtlasDialect } from "../query/native.js";
 import {
 	type IntrospectedColumn,
@@ -198,6 +203,12 @@ function reconcile(
  * classes (atlas has no global entity registry by design — mirror Lucid, where
  * `ace` is pointed at your models). Returns a flat list of findings (empty when
  * the schema and models agree).
+ *
+ * Each model is checked against the table it queries at runtime
+ * ({@link ensureEntityMetadata}): its own `@Entity`, its own `static table`,
+ * else the table its naming strategy derives from its class name, whether or
+ * not it has booted yet. A class that is not an entity class at all throws
+ * `E_ATLAS_INVALID_ENTITY_CLASS`: the check never passes a class it skipped.
  */
 export async function checkSchema(
 	entities: readonly Constructor[],
@@ -206,9 +217,12 @@ export async function checkSchema(
 ): Promise<SchemaFinding[]> {
 	const findings: SchemaFinding[] = [];
 	for (const entity of entities) {
-		const meta = getEntityMetadata(entity);
-		if (!meta?.tableName) continue; // not an @Entity — skip silently
-		const table = meta.tableName;
+		if (!isEntityClass(entity)) {
+			throw new E_ATLAS_INVALID_ENTITY_CLASS([
+				`checkSchema() model \`${entity.name}\``,
+			]);
+		}
+		const table = ensureEntityMetadata(entity).tableName;
 		const entityName = entity.name;
 
 		const dbCols = await introspectTable(db, dialect, table);
