@@ -49,7 +49,8 @@ export interface TransactionClient
 	 * Register a side effect to run AFTER the transaction is durable (Lucid
 	 * `trx.after('commit' | 'rollback', cb)`). A `commit` hook fires only once the
 	 * ROOT transaction commits — inside a nested (SAVEPOINT) transaction it is
-	 * forwarded to the parent, so a later outer rollback never runs it. Errors
+	 * forwarded to the parent, so a later outer rollback never runs it (named
+	 * deviation: Lucid runs it at the savepoint's RELEASE). Errors
 	 * thrown by a hook are swallowed (the caller already saw the transaction
 	 * succeed).
 	 *
@@ -249,6 +250,14 @@ export async function openSavepoint(
 			}
 			completed = true;
 			evt.emit("commit"); // synchronous EventEmitter notification (this savepoint)
+			// NAMED DEVIATION from Lucid, kept by decision (bug 107): Lucid runs
+			// a nested client's after('commit') hooks right after its RELEASE
+			// SAVEPOINT, even if the root rolls back later. Here they are handed
+			// to the parent and run only once the root commits, and are dropped
+			// if it rolls back (the forwarded after('rollback') hooks run then):
+			// a hook never claims "committed" for data that is not durable. The
+			// client's own 'commit' event, above, still fires at RELEASE, as in
+			// Lucid.
 			for (const hook of commitHooks) parent.after("commit", hook);
 			for (const hook of rollbackHooks) parent.after("rollback", hook);
 		},
