@@ -156,9 +156,10 @@ export interface BatchStatement {
 }
 
 /**
- * Transaction isolation level — Lucid-compatible names. Applied via
- * `SET TRANSACTION ISOLATION LEVEL` on Postgres / MySQL; ignored on SQLite
- * (serializable by default, no such statement — same as Lucid).
+ * Transaction isolation level — Lucid-compatible names. Set when the
+ * transaction starts, as knex does: `BEGIN ISOLATION LEVEL ...` on Postgres,
+ * `SET TRANSACTION ISOLATION LEVEL ...` just before `BEGIN` on MySQL. Ignored
+ * on SQLite (serializable by default, no such statement — same as Lucid).
  */
 export type IsolationLevel =
 	| "read uncommitted"

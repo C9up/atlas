@@ -795,9 +795,13 @@ impl Database {
     ///
     /// `isolation` mirrors Lucid's `isolationLevel` option — one of
     /// `read uncommitted` / `read committed` / `repeatable read` /
-    /// `serializable`. Applied via `SET TRANSACTION ISOLATION LEVEL` right after
-    /// BEGIN on Postgres / MySQL; ignored on SQLite (serializable by default,
-    /// no such statement — same as Lucid).
+    /// `serializable`. Set when the transaction starts, as knex does: on
+    /// Postgres `BEGIN ISOLATION LEVEL ...`; on MySQL `SET TRANSACTION
+    /// ISOLATION LEVEL ...` sent BEFORE `BEGIN` in the same round trip (MySQL
+    /// refuses it inside an open transaction, error 1568, and without the
+    /// SESSION keyword it only covers the next transaction, so it never leaks
+    /// to the pooled connection's later work). Ignored on SQLite (serializable
+    /// by default, no such statement — same as Lucid).
     pub async fn begin(&self, isolation: Option<&str>) -> Result<DbTransaction, String> {
         let iso_sql = match isolation {
             Some(level) => Some(isolation_sql(level)?),
@@ -821,26 +825,33 @@ impl Database {
                     .map_err(|e| codes::driver_error("BEGIN failed", &e))?,
             )),
             Self::Postgres(p) => {
-                let mut tx = DbTransaction::Postgres(
-                    p.begin()
-                        .await
-                        .map_err(|e| codes::driver_error("BEGIN failed", &e))?,
-                );
-                if let Some(sql) = iso_sql {
-                    apply_isolation(&mut tx, sql).await?;
-                }
-                Ok(tx)
+                // `level` is one of the fixed keywords of `isolation_sql`.
+                let tx = match iso_sql {
+                    Some(level) => {
+                        p.begin_with(AssertSqlSafe(format!("BEGIN ISOLATION LEVEL {level}")))
+                            .await
+                    }
+                    None => p.begin().await,
+                };
+                Ok(DbTransaction::Postgres(
+                    tx.map_err(|e| codes::driver_error("BEGIN failed", &e))?,
+                ))
             }
             Self::MySql(p) => {
-                let mut tx = DbTransaction::MySql(
-                    p.begin()
+                // `level` is one of the fixed keywords of `isolation_sql`. The
+                // connection allows several statements per query.
+                let tx = match iso_sql {
+                    Some(level) => {
+                        p.begin_with(AssertSqlSafe(format!(
+                            "SET TRANSACTION ISOLATION LEVEL {level}; BEGIN"
+                        )))
                         .await
-                        .map_err(|e| codes::driver_error("BEGIN failed", &e))?,
-                );
-                if let Some(sql) = iso_sql {
-                    apply_isolation(&mut tx, sql).await?;
-                }
-                Ok(tx)
+                    }
+                    None => p.begin().await,
+                };
+                Ok(DbTransaction::MySql(
+                    tx.map_err(|e| codes::driver_error("BEGIN failed", &e))?,
+                ))
             }
         }
     }
@@ -863,8 +874,9 @@ fn isolation_sql(level: &str) -> Result<&'static str, String> {
     }
 }
 
-/// Apply the isolation level as the first statement of a fresh transaction.
-/// `level_sql` is one of the fixed keywords from [`isolation_sql`].
+/// Apply the isolation level as the first statement of a fresh transaction,
+/// for the `Any` driver only, whose dialect is not known here. `level_sql` is
+/// one of the fixed keywords from [`isolation_sql`].
 async fn apply_isolation(tx: &mut DbTransaction, level_sql: &str) -> Result<(), String> {
     tx.execute(
         &format!("SET TRANSACTION ISOLATION LEVEL {}", level_sql),
@@ -2894,7 +2906,7 @@ mod tests {
             "READ UNCOMMITTED"
         );
         // Anything off the allow-list is rejected — nothing arbitrary can reach
-        // the interpolated SET TRANSACTION ISOLATION LEVEL statement.
+        // the interpolated isolation-level statement.
         for level in ["serializable; DROP TABLE users", "nonsense"] {
             let error = isolation_sql(level).unwrap_err();
             assert!(
