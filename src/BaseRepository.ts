@@ -394,6 +394,15 @@ export class BaseRepository<T extends BaseEntity> {
 	 */
 	#durableParent?: BaseRepository<T>;
 
+	/**
+	 * The repo, same class, on the connection this repo's transaction was
+	 * opened from: the pool for a root transaction, the enclosing transaction
+	 * for a nested one. When the transaction ends, every entity still bound
+	 * here moves to it (see {@link #attachRepoRef}), so a row created in a
+	 * nested transaction keeps working in the enclosing one.
+	 */
+	#txParent?: BaseRepository<T>;
+
 	constructor(
 		entityClass: EntityConstructor<T>,
 		db: DatabaseConnection,
@@ -616,6 +625,29 @@ export class BaseRepository<T extends BaseEntity> {
 		// Chain back to the true durable root (a nested useTransaction forwards it)
 		// so post-transaction REPO_REF restoration always lands on a live connection.
 		repo.#durableParent = this.#durableParent ?? this;
+		repo.#txParent = this;
+		return repo;
+	}
+
+	/**
+	 * A repo for another entity class on the same connection, with the same
+	 * transaction chain (enclosing and durable repos), dialect, scope and
+	 * domain-event sink.
+	 */
+	#sibling<E extends BaseEntity>(
+		entityClass: EntityConstructor<E>,
+	): BaseRepository<E> {
+		const repo = new BaseRepository<E>(entityClass, this.#db, {
+			dialect: this.#dialect,
+			scope: this.#scope,
+		});
+		repo.onDomainEvents = this.onDomainEvents;
+		if (this.#txParent !== undefined) {
+			repo.#txParent = this.#txParent.#sibling(entityClass);
+		}
+		if (this.#durableParent !== undefined) {
+			repo.#durableParent = this.#durableParent.#sibling(entityClass);
+		}
 		return repo;
 	}
 
@@ -2252,6 +2284,21 @@ export class BaseRepository<T extends BaseEntity> {
 		if (this.#durableParent !== undefined && isTransactionBindable(entity)) {
 			entity.useTransaction(this.#db);
 		}
+		// When this repo's transaction ends, hand the entity to the repo of the
+		// enclosing connection. Without it a row created in a nested transaction
+		// (a relation write runs in one) stays bound to the finished savepoint,
+		// which refuses every statement, until the root commits. Lucid drops the
+		// model's `$trx` to the default connection there, which would run the
+		// next write outside the enclosing transaction; here it stays inside.
+		const parent = this.#txParent;
+		const db = this.#db;
+		if (parent !== undefined && isTransactionClient(db)) {
+			const release = (): void => {
+				if (entity[REPO_REF] === this) parent.#attachRepoRef(entity);
+			};
+			db.once("commit", release);
+			db.once("rollback", release);
+		}
 	}
 
 	/**
@@ -2406,14 +2453,13 @@ export class BaseRepository<T extends BaseEntity> {
 		const readParentId = (): unknown => entity[parentPk];
 		const keyLabel =
 			parentPk === this.#primaryKey ? "primary key" : `key '${parentPk}'`;
-		const relatedRepo = new BaseRepository<BaseEntity>(relatedClass, this.#db, {
-			dialect: this.#dialect,
-			scope: this.#scope,
-		});
-		// Propagate the domain-event sink so entities persisted through a relation
-		// proxy (user.related('posts').create(...)) dispatch their events too —
-		// otherwise the related entity's events silently vanish.
-		relatedRepo.onDomainEvents = this.onDomainEvents;
+		// Same connection and transaction chain as this repo, and the same
+		// domain-event sink so entities persisted through a relation proxy
+		// (user.related('posts').create(...)) dispatch their events too —
+		// otherwise the related entity's events silently vanish. Its durable
+		// repo is on the pool: a row created through it in a transaction is
+		// re-pointed there at commit, not at the finished transaction.
+		const relatedRepo = this.#sibling<BaseEntity>(relatedClass);
 		const db = this.#db;
 
 		// FK column naming: belongsTo stores the FK on THIS side; has* / m2m on the OTHER side.
@@ -2487,12 +2533,9 @@ export class BaseRepository<T extends BaseEntity> {
 					// Persist the parent on the SAME trx. Build a BaseEntity-typed repo
 					// for the parent class (mirrors `relatedRepo`) so `save(entity)`
 					// accepts the generic `BaseEntity` without widening `this`.
-					const parentRepoTx = new BaseRepository<BaseEntity>(
+					const parentRepoTx = this.#sibling<BaseEntity>(
 						this.#entityClass,
-						trx,
-						{ dialect: this.#dialect, scope: this.#scope },
-					);
-					parentRepoTx.onDomainEvents = this.onDomainEvents;
+					).useTransaction(trx);
 					parentRepoTx.#deferDomainEvents = true;
 					await parentRepoTx.save(entity);
 					// Register the parent's rollback restore IMMEDIATELY after its insert —
