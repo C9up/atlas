@@ -6,8 +6,12 @@
 
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { TransactionOptions } from "./adapters/NapiDbAdapter.js";
+import type {
+	QueryMeta,
+	TransactionOptions,
+} from "./adapters/NapiDbAdapter.js";
 import type { DatabaseConnection } from "./BaseRepository.js";
+import { E_ATLAS_TRANSACTION_FINISHED } from "./errors.js";
 import {
 	makeTransactionQueryBuilders,
 	type TransactionQueryBuilders,
@@ -145,14 +149,37 @@ export async function openSavepoint(
 	// Flipped by whichever of commit/rollback runs first, so a helper handed
 	// this client can tell whether it is still usable (Lucid `isCompleted`).
 	let completed = false;
+	// A savepoint is over once it committed or rolled back, or once the
+	// transaction holding it did (knex `isCompleted()` also asks `outerTx`).
+	// Its statements would otherwise land in the parent, and be committed with
+	// it, after the caller was told this level was finished.
+	const isCompleted = (): boolean => completed || parent.isCompleted;
+	const assertOpen = (): void => {
+		if (isCompleted()) throw transactionFinished();
+	};
 	const base = {
 		dialect: parent.dialect,
-		execute: parent.execute.bind(parent),
-		query: parent.query.bind(parent),
+		async execute(
+			sql: string,
+			params?: unknown[],
+			meta?: QueryMeta,
+		): Promise<{ rowsAffected: number; lastInsertId?: number }> {
+			assertOpen();
+			return parent.execute(sql, params, meta);
+		},
+		async query<T = Record<string, unknown>>(
+			sql: string,
+			params?: unknown[],
+			meta?: QueryMeta,
+		): Promise<T[]> {
+			assertOpen();
+			return parent.query<T>(sql, params, meta);
+		},
 		get isCompleted(): boolean {
-			return completed;
+			return isCompleted();
 		},
 		async commit(): Promise<void> {
+			assertOpen();
 			await parent.execute(`RELEASE SAVEPOINT ${name}`, []);
 			completed = true;
 			evt.emit("commit"); // synchronous EventEmitter notification (this savepoint)
@@ -160,6 +187,7 @@ export async function openSavepoint(
 			for (const hook of rollbackHooks) parent.after("rollback", hook);
 		},
 		async rollback(): Promise<void> {
+			assertOpen();
 			await parent.execute(`ROLLBACK TO SAVEPOINT ${name}`, []);
 			completed = true;
 			try {
@@ -185,6 +213,14 @@ export async function openSavepoint(
 		{ transaction: makeNestedTransactionFn(() => trx) },
 	);
 	return trx;
+}
+
+/**
+ * The refusal of a statement, a commit or a rollback on a transaction client
+ * that is already over: the same error the native pinned transaction raises.
+ */
+function transactionFinished(): Error {
+	return new E_ATLAS_TRANSACTION_FINISHED(["transaction already finished"]);
 }
 
 /**
@@ -228,6 +264,10 @@ export function makeTrxEvents(): {
 	emit(e: "commit" | "rollback"): void;
 } {
 	const ee = new EventEmitter();
+	// Every model bound with `useTransaction` listens for the settle events, so
+	// a transaction that saves more than ten instances is normal use, not a
+	// leak (Lucid lifts the limit for the same reason).
+	ee.setMaxListeners(0);
 	return {
 		on(e, cb) {
 			ee.on(e, cb);
@@ -275,21 +315,40 @@ export async function transaction<T>(
 	const evt = makeTrxEvents();
 
 	let completed = false;
+	const assertOpen = (): void => {
+		if (completed) throw transactionFinished();
+	};
 	const dialect = db.dialect ?? getAtlasDialect();
 	const base = {
 		dialect,
-		execute: db.execute.bind(db),
-		query: db.query.bind(db),
+		async execute(
+			sql: string,
+			params?: unknown[],
+			meta?: QueryMeta,
+		): Promise<{ rowsAffected: number; lastInsertId?: number }> {
+			assertOpen();
+			return db.execute(sql, params, meta);
+		},
+		async query<T = Record<string, unknown>>(
+			sql: string,
+			params?: unknown[],
+			meta?: QueryMeta,
+		): Promise<T[]> {
+			assertOpen();
+			return db.query<T>(sql, params, meta);
+		},
 		get isCompleted(): boolean {
 			return completed;
 		},
 		async commit() {
+			assertOpen();
 			await db.execute("COMMIT", []);
 			completed = true;
 			evt.emit("commit"); // synchronous EventEmitter notification
 			await runAfterHooks(commitHooks);
 		},
 		async rollback() {
+			assertOpen();
 			await db.execute("ROLLBACK", []);
 			completed = true;
 			evt.emit("rollback");

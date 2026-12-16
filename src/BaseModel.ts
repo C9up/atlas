@@ -465,19 +465,24 @@ export abstract class BaseModel extends BaseEntity {
 	 * on commit/rollback so a reused instance falls back to the connection pool
 	 * instead of a finished client. We mirror that by unbinding iff we are still
 	 * bound to the same trx (a later `useTransaction` to another trx wins).
+	 *
+	 * Like Lucid, the release listens to the client's own `commit`/`rollback`
+	 * events, not to the `after` hooks: a nested (SAVEPOINT) client forwards
+	 * its `after('commit')` hooks to the root, so an instance bound to it would
+	 * stay bound to a finished savepoint until the root settled.
 	 */
 	useTransaction(trx: DatabaseConnection): this {
 		this.#trx = trx;
-		// `.after` lives on the transaction client (a plain pool connection has no
-		// settle event). In practice useTransaction always receives a trx; guard so
-		// the type narrows and a non-trx connection is simply left bound (Lucid too
-		// only resets $trx for real transactions).
+		// The events live on the transaction client (a plain pool connection has
+		// no settle event). In practice useTransaction always receives a trx;
+		// guard so the type narrows and a non-trx connection is simply left bound
+		// (Lucid too only resets $trx for real transactions).
 		if (isTransactionClient(trx)) {
 			const release = () => {
 				if (this.#trx === trx) this.#trx = undefined;
 			};
-			trx.after("commit", release);
-			trx.after("rollback", release);
+			trx.once("commit", release);
+			trx.once("rollback", release);
 		}
 		return this;
 	}
