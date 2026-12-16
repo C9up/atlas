@@ -68,6 +68,29 @@ describe("atlas > transaction (top-level)", () => {
 		).rejects.toThrow("original");
 	});
 
+	it("ends as rolled back when COMMIT fails: ROLLBACK, rollback hooks, rethrow", async () => {
+		const { events, db } = makeRecorder({ failOn: /^COMMIT$/ });
+		const seen: string[] = [];
+		const out = await transaction(db, async (trx) => {
+			trx.on("rollback", () => {
+				seen.push("event-rollback");
+			});
+			trx.after("commit", () => {
+				seen.push("after-commit");
+			});
+			trx.after("rollback", () => {
+				seen.push("after-rollback");
+			});
+			await expect(trx.commit()).rejects.toThrow("forced failure on COMMIT");
+			expect(trx.isCompleted).toBe(true);
+			return "settled";
+		});
+		expect(out).toBe("settled");
+		// SQLite keeps the transaction open after a refused COMMIT: end it.
+		expect(events.map((e) => e.sql)).toEqual(["BEGIN", "COMMIT", "ROLLBACK"]);
+		expect(seen).toEqual(["event-rollback", "after-rollback"]);
+	});
+
 	it("exposes the trx with isNested=false on a top-level transaction", async () => {
 		const { db } = makeRecorder();
 		await transaction(db, (trx) => {

@@ -52,6 +52,13 @@ export interface TransactionClient
 	 * forwarded to the parent, so a later outer rollback never runs it. Errors
 	 * thrown by a hook are swallowed (the caller already saw the transaction
 	 * succeed).
+	 *
+	 * A `rollback` hook also runs when `commit()` fails (COMMIT or RELEASE
+	 * refused by the server): the transaction is then over and nothing of it
+	 * was kept. Named deviation from Lucid, which emits `rollback` there so
+	 * models drop the transaction, but never runs its `after('rollback')`
+	 * hooks: a hook that undoes a side effect must run whenever the data was
+	 * not committed.
 	 */
 	after(event: "commit" | "rollback", cb: AfterHook): void;
 	/**
@@ -176,6 +183,11 @@ export async function openSavepoint(
 	const assertOpen = (): void => {
 		if (isCompleted()) throw transactionFinished();
 	};
+	const settledWithoutCommit = async (): Promise<void> => {
+		completed = true;
+		evt.emit("rollback");
+		await runAfterHooks(rollbackHooks);
+	};
 	const base = {
 		dialect: parent.dialect,
 		async execute(
@@ -199,7 +211,22 @@ export async function openSavepoint(
 		},
 		async commit(): Promise<void> {
 			assertOpen();
-			await parent.execute(`RELEASE SAVEPOINT ${name}`, []);
+			try {
+				await parent.execute(`RELEASE SAVEPOINT ${name}`, []);
+			} catch (err) {
+				// The RELEASE failed (on PostgreSQL: a statement of this level
+				// failed and the transaction is aborted). The savepoint's work
+				// is not kept: undo it so the parent can go on, and end this
+				// level as rolled back (see `after`).
+				try {
+					await parent.execute(`ROLLBACK TO SAVEPOINT ${name}`, []);
+					await parent.execute(`RELEASE SAVEPOINT ${name}`, []);
+				} catch {
+					/* best-effort: the parent reports its own state */
+				}
+				await settledWithoutCommit();
+				throw err;
+			}
 			completed = true;
 			evt.emit("commit"); // synchronous EventEmitter notification (this savepoint)
 			for (const hook of commitHooks) parent.after("commit", hook);
@@ -207,15 +234,16 @@ export async function openSavepoint(
 		},
 		async rollback(): Promise<void> {
 			assertOpen();
-			await parent.execute(`ROLLBACK TO SAVEPOINT ${name}`, []);
-			completed = true;
 			try {
-				await parent.execute(`RELEASE SAVEPOINT ${name}`, []);
-			} catch {
-				/* best-effort — the savepoint is already logically unwound */
+				await parent.execute(`ROLLBACK TO SAVEPOINT ${name}`, []);
+				try {
+					await parent.execute(`RELEASE SAVEPOINT ${name}`, []);
+				} catch {
+					/* best-effort — the savepoint is already logically unwound */
+				}
+			} finally {
+				await settledWithoutCommit();
 			}
-			evt.emit("rollback");
-			await runAfterHooks(rollbackHooks);
 		},
 		after(event: "commit" | "rollback", cb: AfterHook): void {
 			(event === "commit" ? commitHooks : rollbackHooks).push(cb);
@@ -238,7 +266,7 @@ export async function openSavepoint(
  * The refusal of a statement, a commit or a rollback on a transaction client
  * that is already over: the same error the native pinned transaction raises.
  */
-function transactionFinished(): Error {
+export function transactionFinished(): Error {
 	return new E_ATLAS_TRANSACTION_FINISHED(["transaction already finished"]);
 }
 
@@ -337,6 +365,11 @@ export async function transaction<T>(
 	const assertOpen = (): void => {
 		if (completed) throw transactionFinished();
 	};
+	const settledWithoutCommit = async (): Promise<void> => {
+		completed = true;
+		evt.emit("rollback");
+		await runAfterHooks(rollbackHooks);
+	};
 	const dialect = db.dialect ?? getAtlasDialect();
 	const base = {
 		dialect,
@@ -361,17 +394,30 @@ export async function transaction<T>(
 		},
 		async commit() {
 			assertOpen();
-			await db.execute("COMMIT", []);
+			try {
+				await db.execute("COMMIT", []);
+			} catch (err) {
+				// A COMMIT refused by a deferred constraint leaves the
+				// transaction open on SQLite: end it, it is not committed.
+				try {
+					await db.execute("ROLLBACK", []);
+				} catch {
+					/* best-effort: PostgreSQL already ended it */
+				}
+				await settledWithoutCommit();
+				throw err;
+			}
 			completed = true;
 			evt.emit("commit"); // synchronous EventEmitter notification
 			await runAfterHooks(commitHooks);
 		},
 		async rollback() {
 			assertOpen();
-			await db.execute("ROLLBACK", []);
-			completed = true;
-			evt.emit("rollback");
-			await runAfterHooks(rollbackHooks);
+			try {
+				await db.execute("ROLLBACK", []);
+			} finally {
+				await settledWithoutCommit();
+			}
 		},
 		after(event: "commit" | "rollback", cb: AfterHook) {
 			(event === "commit" ? commitHooks : rollbackHooks).push(cb);

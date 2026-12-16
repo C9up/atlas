@@ -24,6 +24,7 @@ import {
 	runAfterHooks,
 	runManaged,
 	type TransactionClient,
+	transactionFinished,
 } from "../Transaction.js";
 import { dialectFromUrl } from "../utils/dialectFromUrl.js";
 import { isDevelopmentEnvironment } from "../utils/environment.js";
@@ -427,6 +428,11 @@ export async function createNapiConnection(
 		const commitHooks: AfterHook[] = [];
 		const rollbackHooks: AfterHook[] = [];
 		const evt = makeTrxEvents();
+		const settledWithoutCommit = async (): Promise<void> => {
+			completed = true;
+			evt.emit("rollback");
+			await runAfterHooks(rollbackHooks);
+		};
 		const base = {
 			dialect,
 			// Statements on the pinned connection are observed like the pool's,
@@ -470,16 +476,28 @@ export async function createNapiConnection(
 				return completed;
 			},
 			async commit(): Promise<void> {
-				await nativeCall(() => native.commit());
+				if (completed) throw transactionFinished();
+				try {
+					await nativeCall(() => native.commit());
+				} catch (err) {
+					// The native side gives the connection up before COMMIT, so a
+					// failed COMMIT (a deferred constraint, an aborted transaction)
+					// leaves nothing committed and nothing open: end the client as
+					// rolled back, as Lucid emits 'rollback' (see `after`).
+					await settledWithoutCommit();
+					throw err;
+				}
 				completed = true;
 				evt.emit("commit"); // synchronous EventEmitter notification (Lucid trx.on)
 				await runAfterHooks(commitHooks);
 			},
 			async rollback(): Promise<void> {
-				await nativeCall(() => native.rollback());
-				completed = true;
-				evt.emit("rollback");
-				await runAfterHooks(rollbackHooks);
+				if (completed) throw transactionFinished();
+				try {
+					await nativeCall(() => native.rollback());
+				} finally {
+					await settledWithoutCommit();
+				}
 			},
 			after(event: "commit" | "rollback", cb: AfterHook): void {
 				(event === "commit" ? commitHooks : rollbackHooks).push(cb);
