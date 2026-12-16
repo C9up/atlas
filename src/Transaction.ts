@@ -116,16 +116,35 @@ async function runManagedSavepoint<T>(
 	callback: (trx: TransactionClient) => Promise<T> | T,
 	_options?: TransactionOptions,
 ): Promise<T> {
-	const sp = await openSavepoint(parent);
+	return runManaged(await openSavepoint(parent), callback);
+}
+
+/**
+ * The managed form of every transaction client, root or nested: run the
+ * callback, commit when it returns, roll back when it throws.
+ *
+ * A callback may settle the transaction itself (`await trx.commit()`, or
+ * `trx.rollback()` to give up without throwing). Lucid then commits only
+ * `!transaction.isCompleted`, and the call returns the callback's value: a
+ * second COMMIT would reject a write that succeeded, and a second RELEASE of
+ * the same savepoint fails on the server, which on PostgreSQL aborts the
+ * whole outer transaction.
+ */
+export async function runManaged<T>(
+	trx: TransactionClient,
+	callback: (trx: TransactionClient) => Promise<T> | T,
+): Promise<T> {
 	try {
-		const result = await callback(sp);
-		await sp.commit();
+		const result = await callback(trx);
+		if (!trx.isCompleted) await trx.commit();
 		return result;
 	} catch (err) {
-		try {
-			await sp.rollback();
-		} catch {
-			/* best-effort */
+		if (!trx.isCompleted) {
+			try {
+				await trx.rollback();
+			} catch {
+				/* best-effort: the callback's error is the one to report */
+			}
 		}
 		throw err;
 	}
@@ -369,16 +388,5 @@ export async function transaction<T>(
 		{ transaction: makeNestedTransactionFn(() => trx) },
 	);
 
-	try {
-		const result = await callback(trx);
-		await trx.commit();
-		return result;
-	} catch (err) {
-		try {
-			await trx.rollback();
-		} catch {
-			/* best-effort */
-		}
-		throw err;
-	}
+	return runManaged(trx, callback);
 }

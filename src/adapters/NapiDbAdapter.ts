@@ -22,6 +22,7 @@ import {
 	makeNestedTransactionFn,
 	makeTrxEvents,
 	runAfterHooks,
+	runManaged,
 	type TransactionClient,
 } from "../Transaction.js";
 import { dialectFromUrl } from "../utils/dialectFromUrl.js";
@@ -516,18 +517,7 @@ export async function createNapiConnection(
 		const options = typeof arg1 === "function" ? arg2 : arg1;
 		const trx = await openPinned(options?.isolationLevel);
 		if (!callback) return trx;
-		try {
-			const result = await callback(trx);
-			await trx.commit();
-			return result;
-		} catch (err) {
-			try {
-				await trx.rollback();
-			} catch {
-				/* best-effort */
-			}
-			throw err;
-		}
+		return runManaged(trx, callback);
 	}
 
 	/**
