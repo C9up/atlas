@@ -186,6 +186,7 @@ describe("atlas > native driver errors > the boundary", () => {
 		["E_ATLAS_DECODE_FAILED", errors.E_ATLAS_DECODE_FAILED],
 		["E_ATLAS_INVALID_ISOLATION_LEVEL", errors.E_ATLAS_INVALID_ISOLATION_LEVEL],
 		["E_ATLAS_TRANSACTION_FINISHED", errors.E_ATLAS_TRANSACTION_FINISHED],
+		["E_ATLAS_TRANSACTION_ABORTED", errors.E_ATLAS_TRANSACTION_ABORTED],
 	])("%s becomes its class", (code, errorClass) => {
 		const native = new Error(`${code}: the refusal`);
 		const error = fromNativeError(native);

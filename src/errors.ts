@@ -1079,6 +1079,18 @@ export const E_ATLAS_TRANSACTION_FINISHED = createError<[string]>(
 	"E_ATLAS_TRANSACTION_FINISHED",
 );
 
+/**
+ * A commit of a PostgreSQL transaction in which a statement had failed (an
+ * error the code caught and went on from). PostgreSQL aborts such a
+ * transaction and would answer the COMMIT with a ROLLBACK and no error: atlas
+ * rolls it back and raises this instead, so the writes are not taken for
+ * committed. Beyond Lucid and knex, which resolve the commit.
+ */
+export const E_ATLAS_TRANSACTION_ABORTED = createError<[string]>(
+	"%s",
+	"E_ATLAS_TRANSACTION_ABORTED",
+);
+
 /** The query compiler returned no statement. */
 export const E_ATLAS_COMPILE_EMPTY = createError(
 	"atlas: the query compiler produced no statement",

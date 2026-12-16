@@ -833,9 +833,10 @@ impl Database {
                     }
                     None => p.begin().await,
                 };
-                Ok(DbTransaction::Postgres(
-                    tx.map_err(|e| codes::driver_error("BEGIN failed", &e))?,
-                ))
+                Ok(DbTransaction::Postgres {
+                    tx: tx.map_err(|e| codes::driver_error("BEGIN failed", &e))?,
+                    aborted: false,
+                })
             }
             Self::MySql(p) => {
                 // `level` is one of the fixed keywords of `isolation_sql`. The
@@ -902,8 +903,28 @@ fn is_savepoint_stmt(sql: &str) -> bool {
 pub enum DbTransaction {
     Any(sqlx::Transaction<'static, sqlx::Any>),
     Sqlite(sqlx::Transaction<'static, sqlx::Sqlite>),
-    Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
+    Postgres {
+        tx: sqlx::Transaction<'static, sqlx::Postgres>,
+        /// Whether a statement failed on the server since the last one that
+        /// succeeded. PostgreSQL then aborts the whole transaction: every
+        /// statement but `ROLLBACK [TO SAVEPOINT]` is refused, and `COMMIT`
+        /// is answered by a `ROLLBACK` with no error, which sqlx cannot tell
+        /// from a commit. A later success (a `ROLLBACK TO SAVEPOINT`) means
+        /// the transaction is usable again.
+        aborted: bool,
+    },
     MySql(sqlx::Transaction<'static, sqlx::MySql>),
+}
+
+/// Record on `aborted` whether a PostgreSQL statement left its transaction
+/// aborted: an error the server sent does, a client-side one (a parameter
+/// that cannot be encoded, never sent) does not, a success clears it.
+fn track_pg_abort<T>(aborted: &mut bool, result: &Result<T, sqlx::Error>) {
+    match result {
+        Ok(_) => *aborted = false,
+        Err(sqlx::Error::Database(_)) => *aborted = true,
+        Err(_) => {}
+    }
 }
 
 impl DbTransaction {
@@ -936,18 +957,21 @@ impl DbTransaction {
                     .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, sqlite_row_to_dbrow)
             }
-            Self::Postgres(tx) => {
-                let types = pg_param_types(&mut **tx, sql, params.len())
-                    .await
-                    .map_err(|e| codes::driver_error("Query failed", &e))?;
+            Self::Postgres { tx, aborted } => {
+                let types = pg_param_types(&mut **tx, sql, params.len()).await;
+                // Only a failure says something here: with no parameter
+                // nothing is sent, so an `Ok` proves nothing.
+                if matches!(types, Err(sqlx::Error::Database(_))) {
+                    *aborted = true;
+                }
+                let types = types.map_err(|e| codes::driver_error("Query failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for (i, param) in params.iter().enumerate() {
                     q = bind_pg_param(q, param, types.get(i).map(String::as_str), i)?;
                 }
-                let rows = q
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(|e| codes::driver_error("Query failed", &e))?;
+                let rows = q.fetch_all(&mut **tx).await;
+                track_pg_abort(aborted, &rows);
+                let rows = rows.map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, pg_row_to_dbrow)
             }
             Self::MySql(tx) => {
@@ -999,18 +1023,21 @@ impl DbTransaction {
                     last_insert_id: Some(r.last_insert_rowid()),
                 })
             }
-            Self::Postgres(tx) => {
-                let types = pg_param_types(&mut **tx, sql, params.len())
-                    .await
-                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
+            Self::Postgres { tx, aborted } => {
+                let types = pg_param_types(&mut **tx, sql, params.len()).await;
+                // Only a failure says something here: with no parameter
+                // nothing is sent, so an `Ok` proves nothing.
+                if matches!(types, Err(sqlx::Error::Database(_))) {
+                    *aborted = true;
+                }
+                let types = types.map_err(|e| codes::driver_error("Execute failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for (i, param) in params.iter().enumerate() {
                     q = bind_pg_param(q, param, types.get(i).map(String::as_str), i)?;
                 }
-                let r = q
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
+                let r = q.execute(&mut **tx).await;
+                track_pg_abort(aborted, &r);
+                let r = r.map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
                     rows_affected: r.rows_affected(),
                     last_insert_id: None,
@@ -1072,7 +1099,19 @@ impl DbTransaction {
                 .commit()
                 .await
                 .map_err(|e| codes::driver_error("COMMIT failed", &e)),
-            Self::Postgres(tx) => tx
+            // PostgreSQL would answer this COMMIT with a ROLLBACK and no
+            // error, and the caller would take its writes for durable: roll
+            // back and say so. Beyond Lucid and knex, which report success.
+            Self::Postgres { tx, aborted: true } => {
+                tx.rollback()
+                    .await
+                    .map_err(|e| codes::driver_error("ROLLBACK failed", &e))?;
+                Err(codes::coded(
+                    codes::TRANSACTION_ABORTED,
+                    "a statement failed in this transaction, so PostgreSQL aborted it: it was rolled back, not committed",
+                ))
+            }
+            Self::Postgres { tx, aborted: false } => tx
                 .commit()
                 .await
                 .map_err(|e| codes::driver_error("COMMIT failed", &e)),
@@ -1094,7 +1133,7 @@ impl DbTransaction {
                 .rollback()
                 .await
                 .map_err(|e| codes::driver_error("ROLLBACK failed", &e)),
-            Self::Postgres(tx) => tx
+            Self::Postgres { tx, .. } => tx
                 .rollback()
                 .await
                 .map_err(|e| codes::driver_error("ROLLBACK failed", &e)),

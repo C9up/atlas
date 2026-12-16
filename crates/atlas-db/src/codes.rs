@@ -26,6 +26,9 @@ pub const INVALID_ISOLATION_LEVEL: &str = "E_ATLAS_INVALID_ISOLATION_LEVEL";
 /// A statement, a commit or a rollback on a transaction already committed or
 /// rolled back.
 pub const TRANSACTION_FINISHED: &str = "E_ATLAS_TRANSACTION_FINISHED";
+/// A commit of a PostgreSQL transaction that a failed statement aborted: the
+/// server would roll it back, so it is rolled back and reported.
+pub const TRANSACTION_ABORTED: &str = "E_ATLAS_TRANSACTION_ABORTED";
 
 /// `CODE: message`.
 pub fn coded(code: &str, message: impl Display) -> String {
