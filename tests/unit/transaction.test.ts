@@ -201,8 +201,24 @@ describe("atlas > transaction (nested via savepoint)", () => {
 		db: DatabaseConnection;
 	} {
 		const inner = makeRecorder(opts);
-		const branded = Object.assign(inner.db, { [TRANSACTION_BRAND]: true });
-		return { events: inner.events, db: branded };
+		const base = {
+			execute: inner.db.execute,
+			query: inner.db.query,
+			async commit() {},
+			async rollback() {},
+			after() {},
+			...makeTrxEvents(),
+			dialect: "sqlite" as const,
+			isCompleted: false,
+			isNested: false,
+			[TRANSACTION_BRAND]: true as const,
+		};
+		const client: TransactionClient = Object.assign(
+			base,
+			makeTransactionQueryBuilders(base, "sqlite"),
+			{ transaction: makeNestedTransactionFn(() => client) },
+		);
+		return { events: inner.events, db: client };
 	}
 
 	it("uses SAVEPOINT/RELEASE when called on an existing TransactionClient", async () => {

@@ -93,8 +93,37 @@ export interface TransactionClient
  * Build the overloaded `transaction()` method for a client. Managed when given a
  * callback (auto RELEASE / ROLLBACK TO), manual otherwise — both open a SAVEPOINT
  * on `getParent()`. The impl signature is deliberately broader than the overloads.
+ *
+ * Sibling nested transactions of one client run one after the other, as knex
+ * chains them (`outerTx._lastChild`): the next one opens its SAVEPOINT only
+ * once the previous one committed or rolled back. Savepoints are a stack on
+ * one connection, so two open at once would interleave, and the first one's
+ * ROLLBACK TO would also destroy the second. As in knex, a manual sibling left
+ * open holds the next one back until it settles.
  */
 export function makeNestedTransactionFn(getParent: () => TransactionClient) {
+	// Settles when the last sibling opened through this client settles.
+	let lastChild: Promise<void> = Promise.resolve();
+	async function openAfterSiblings(): Promise<TransactionClient> {
+		const parent = getParent();
+		if (parent.isCompleted) throw transactionFinished();
+		const previous = lastChild;
+		let settled: () => void = () => {};
+		lastChild = new Promise<void>((resolve) => {
+			settled = resolve;
+		});
+		await previous;
+		let sp: TransactionClient;
+		try {
+			sp = await openSavepoint(parent);
+		} catch (err) {
+			settled();
+			throw err;
+		}
+		sp.once("commit", settled);
+		sp.once("rollback", settled);
+		return sp;
+	}
 	function tx(): Promise<TransactionClient>;
 	function tx(options: TransactionOptions): Promise<TransactionClient>;
 	function tx<T>(
@@ -105,25 +134,16 @@ export function makeNestedTransactionFn(getParent: () => TransactionClient) {
 		arg1?:
 			| TransactionOptions
 			| ((trx: TransactionClient) => Promise<unknown> | unknown),
-		arg2?: TransactionOptions,
+		// Isolation is a root-transaction setting: knex sends none for a
+		// savepoint either.
+		_options?: TransactionOptions,
 	): Promise<unknown> {
-		const parent = getParent();
 		const callback = typeof arg1 === "function" ? arg1 : undefined;
-		const options = typeof arg1 === "function" ? arg2 : arg1;
 		return callback
-			? runManagedSavepoint(parent, callback, options)
-			: openSavepoint(parent);
+			? openAfterSiblings().then((sp) => runManaged(sp, callback))
+			: openAfterSiblings();
 	}
 	return tx;
-}
-
-/** Managed nested savepoint: open, run the callback, RELEASE on success / ROLLBACK TO on throw. */
-async function runManagedSavepoint<T>(
-	parent: TransactionClient,
-	callback: (trx: TransactionClient) => Promise<T> | T,
-	_options?: TransactionOptions,
-): Promise<T> {
-	return runManaged(await openSavepoint(parent), callback);
 }
 
 /**
@@ -341,7 +361,7 @@ export async function transaction<T>(
 ): Promise<T> {
 	// Nested (the caller passed a live trx) → a SAVEPOINT-backed managed savepoint.
 	if (isTransactionClient(db)) {
-		return runManagedSavepoint(db, callback, options);
+		return db.transaction(callback, options);
 	}
 
 	// Pinned interactive transaction (napi-backed): db.transaction() acquires ONE
