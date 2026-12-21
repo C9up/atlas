@@ -202,8 +202,7 @@ type CompiledWhere = Record<string, unknown>;
 
 /** A sub-query argument — an explicit builder OR a callback that builds one. */
 type SubqueryArg =
-	| DatabaseQueryBuilder
-	| ((query: DatabaseQueryBuilder) => void);
+	DatabaseQueryBuilder | ((query: DatabaseQueryBuilder) => void);
 
 /** A raw JOIN fragment (Knex/Lucid `joinRaw` / `innerJoin` / `leftJoin`). */
 interface JoinEntry {

@@ -65,12 +65,7 @@ export type AtlasDialect = "sqlite" | "postgres" | "mysql";
  * which Lucid names `sqlite3`/`better-sqlite3`, not `sqlite`) still matches.
  */
 export type DialectName =
-	| AtlasDialect
-	| "sqlite3"
-	| "better-sqlite3"
-	| "postgresql"
-	| "pg"
-	| "mysql2";
+	AtlasDialect | "sqlite3" | "better-sqlite3" | "postgresql" | "pg" | "mysql2";
 
 const DIALECT_ALIASES: Record<string, AtlasDialect> = {
 	sqlite: "sqlite",
@@ -366,8 +361,7 @@ function tagSetValue(value: unknown, dialect: AtlasDialect): object {
  * given as `db.raw()`: an object that merely has the keys of one is not.
  */
 export type OrderByTerm =
-	| { readonly column: string; readonly direction: "asc" | "desc" }
-	| RawSql;
+	{ readonly column: string; readonly direction: "asc" | "desc" } | RawSql;
 
 /** One GROUP BY term as a builder holds it: a column name or a raw fragment. */
 export type GroupByTerm = string | RawSql;

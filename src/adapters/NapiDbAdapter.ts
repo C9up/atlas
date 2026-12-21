@@ -163,10 +163,7 @@ export interface BatchStatement {
  * on SQLite (serializable by default, no such statement — same as Lucid).
  */
 export type IsolationLevel =
-	| "read uncommitted"
-	| "read committed"
-	| "repeatable read"
-	| "serializable";
+	"read uncommitted" | "read committed" | "repeatable read" | "serializable";
 
 /** Options for {@link AsyncDatabaseConnection.transaction}. Mirrors Lucid. */
 export interface TransactionOptions {

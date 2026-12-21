@@ -39,10 +39,7 @@ import {
 type Constructor = new (...args: unknown[]) => unknown;
 
 export type SchemaFindingKind =
-	| "missing-table"
-	| "missing-in-db"
-	| "type-mismatch"
-	| "missing-in-model";
+	"missing-table" | "missing-in-db" | "type-mismatch" | "missing-in-model";
 
 export interface SchemaFinding {
 	entity: string;

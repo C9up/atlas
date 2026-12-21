@@ -255,8 +255,7 @@ const INTERNAL_KEYS = new Set<string>([
  * verbatim and receives the bag.
  */
 export type SerializeExtras =
-	| boolean
-	| ((extras: Record<string, unknown>) => Record<string, unknown>);
+	boolean | ((extras: Record<string, unknown>) => Record<string, unknown>);
 
 /**
  * Structural (cross-realm-safe) check for a date value exposing `toISO()` — a
@@ -1113,8 +1112,7 @@ export class BaseEntity {
 
 /** Which fields to keep — a list, or a pick/omit pair (Lucid `CherryPickFields`). */
 export type CherryPickFields =
-	| readonly string[]
-	| { pick?: readonly string[]; omit?: readonly string[] };
+	readonly string[] | { pick?: readonly string[]; omit?: readonly string[] };
 
 /** Fields to keep, and the same choice again for each relation (Lucid `CherryPick`). */
 export interface CherryPick {

@@ -494,10 +494,7 @@ interface HavingExistsClause {
 }
 
 type HavingEntry =
-	| HavingClause
-	| HavingRawClause
-	| HavingGroupClause
-	| HavingExistsClause;
+	HavingClause | HavingRawClause | HavingGroupClause | HavingExistsClause;
 
 /** A compiled CTE (`WITH name AS (...)`) — the sub-select is pre-compiled to SQL + params. */
 interface CteSpec {

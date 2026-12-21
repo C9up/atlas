@@ -16,11 +16,7 @@ import { E_ATLAS_NO_URL, E_UNMANAGED_DB_CONNECTION } from "./errors.js";
 
 /** Lifecycle state of a {@link ConnectionNode} (Lucid parity). */
 export type ConnectionState =
-	| "registered"
-	| "open"
-	| "migrating"
-	| "closing"
-	| "closed";
+	"registered" | "open" | "migrating" | "closing" | "closed";
 
 /** A managed connection: its config, the live handle (once open), and its state. */
 export interface ConnectionNode {

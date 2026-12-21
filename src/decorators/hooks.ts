@@ -65,13 +65,7 @@ export interface HookArgs {
  * spells these lower-case (`'save'`, `'create'`) and prefixes them itself.
  */
 export type HookEvent =
-	| "save"
-	| "create"
-	| "update"
-	| "delete"
-	| "find"
-	| "fetch"
-	| "paginate";
+	"save" | "create" | "update" | "delete" | "find" | "fetch" | "paginate";
 
 /** `'save'` → `'Save'`, so `before` + event names the registry key. */
 export function capitalize<E extends string>(event: E): Capitalize<E> {
