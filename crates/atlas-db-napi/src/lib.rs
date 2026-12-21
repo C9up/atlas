@@ -4,6 +4,7 @@
 //! All DB operations are async — they return Promises to TypeScript.
 
 mod row_json;
+mod runtime;
 
 use atlas_db::codes;
 use napi_derive::napi;
@@ -16,7 +17,7 @@ fn refused(message: String) -> napi::Error {
     napi::Error::new(napi::Status::GenericFailure, message)
 }
 
-/// A failure of atlas itself: a native task that panicked, a result it could
+/// A failure of atlas itself: a result it could
 /// not serialize, a JSON it wrote and could not read back.
 fn internal(error: impl Display) -> napi::Error {
     napi::Error::new(
@@ -91,12 +92,9 @@ impl ReamDatabase {
             connect_backoff_ms: connect_backoff_ms.map(u64::from),
             connect_timeout_ms: connect_timeout_ms.map(u64::from),
         };
-        let rt = ream_napi_core::shared_runtime();
 
-        let db = rt
-            .spawn(async move { atlas_db::Database::connect(&config).await })
+        let db = atlas_db::Database::connect(&config)
             .await
-            .map_err(internal)?
             .map_err(refused)?;
 
         Ok(Self { db: Arc::new(db) })
@@ -107,13 +105,7 @@ impl ReamDatabase {
     pub async fn query(&self, sql: String, params_json: String) -> napi::Result<String> {
         let db = self.db.clone();
         let params = parse_params(&params_json)?;
-
-        let rt = ream_napi_core::shared_runtime();
-        let rows = rt
-            .spawn(async move { db.query(&sql, &params).await })
-            .await
-            .map_err(internal)?
-            .map_err(refused)?;
+        let rows = db.query(&sql, &params).await.map_err(refused)?;
 
         // `sonic_rs`, not `serde_json`, for the write side.
         //
@@ -142,12 +134,9 @@ impl ReamDatabase {
     ) -> napi::Result<String> {
         let db = self.db.clone();
         let params = parse_params(&params_json)?;
-
-        let rt = ream_napi_core::shared_runtime();
-        let rows = rt
-            .spawn(async move { db.query_timed(&sql, &params, timeout_ms).await })
+        let rows = db
+            .query_timed(&sql, &params, timeout_ms)
             .await
-            .map_err(internal)?
             .map_err(refused)?;
 
         serde_json::to_string(&row_json::RowsAsObjects(&rows)).map_err(internal)
@@ -164,12 +153,9 @@ impl ReamDatabase {
     ) -> napi::Result<String> {
         let db = self.db.clone();
         let params = parse_params(&params_json)?;
-
-        let rt = ream_napi_core::shared_runtime();
-        let result = rt
-            .spawn(async move { db.execute_timed(&sql, &params, timeout_ms).await })
+        let result = db
+            .execute_timed(&sql, &params, timeout_ms)
             .await
-            .map_err(internal)?
             .map_err(refused)?;
 
         serde_json::to_string(&result).map_err(internal)
@@ -182,13 +168,7 @@ impl ReamDatabase {
     pub async fn execute(&self, sql: String, params_json: String) -> napi::Result<String> {
         let db = self.db.clone();
         let params = parse_params(&params_json)?;
-
-        let rt = ream_napi_core::shared_runtime();
-        let result = rt
-            .spawn(async move { db.execute(&sql, &params).await })
-            .await
-            .map_err(internal)?
-            .map_err(refused)?;
+        let result = db.execute(&sql, &params).await.map_err(refused)?;
 
         serde_json::to_string(&result).map_err(internal)
     }
@@ -201,13 +181,7 @@ impl ReamDatabase {
         // Input: `[[sql: string, params: unknown[]], ...]`
         let raw: Vec<(String, Vec<serde_json::Value>)> = serde_json::from_str(&batch_json)
             .map_err(|e| internal(format!("Invalid transaction batch JSON: {e}")))?;
-
-        let rt = ream_napi_core::shared_runtime();
-        let affected = rt
-            .spawn(async move { db.run_in_transaction(&raw).await })
-            .await
-            .map_err(internal)?
-            .map_err(refused)?;
+        let affected = db.run_in_transaction(&raw).await.map_err(refused)?;
 
         Ok(affected as f64)
     }
@@ -220,11 +194,9 @@ impl ReamDatabase {
     #[napi]
     pub async fn begin(&self, isolation_level: Option<String>) -> napi::Result<ReamTransaction> {
         let db = self.db.clone();
-        let rt = ream_napi_core::shared_runtime();
-        let tx = rt
-            .spawn(async move { db.begin(isolation_level.as_deref()).await })
+        let tx = db
+            .begin(isolation_level.as_deref())
             .await
-            .map_err(internal)?
             .map_err(refused)?;
         Ok(ReamTransaction {
             tx: Arc::new(tokio::sync::Mutex::new(Some(tx))),
@@ -235,11 +207,7 @@ impl ReamDatabase {
     #[napi]
     pub async fn ping(&self) -> napi::Result<()> {
         let db = self.db.clone();
-        let rt = ream_napi_core::shared_runtime();
-        rt.spawn(async move { db.ping().await })
-            .await
-            .map_err(internal)?
-            .map_err(refused)
+        db.ping().await.map_err(refused)
     }
 
     /// Get pool size.
@@ -253,12 +221,7 @@ impl ReamDatabase {
     #[napi]
     pub async fn listener(&self) -> napi::Result<ReamListener> {
         let db = self.db.clone();
-        let rt = ream_napi_core::shared_runtime();
-        let listener = rt
-            .spawn(async move { db.listener().await })
-            .await
-            .map_err(internal)?
-            .map_err(refused)?;
+        let listener = db.listener().await.map_err(refused)?;
         Ok(ReamListener {
             inner: Arc::new(listener),
         })
@@ -268,10 +231,7 @@ impl ReamDatabase {
     #[napi]
     pub async fn close(&self) -> napi::Result<()> {
         let db = self.db.clone();
-        let rt = ream_napi_core::shared_runtime();
-        rt.spawn(async move { db.close().await })
-            .await
-            .map_err(internal)?;
+        db.close().await;
         Ok(())
     }
 }
@@ -290,22 +250,14 @@ impl ReamListener {
     #[napi]
     pub async fn listen(&self, channel: String) -> napi::Result<()> {
         let inner = self.inner.clone();
-        let rt = ream_napi_core::shared_runtime();
-        rt.spawn(async move { inner.listen(&channel).await })
-            .await
-            .map_err(internal)?
-            .map_err(refused)
+        inner.listen(&channel).await.map_err(refused)
     }
 
     /// `UNLISTEN channel`.
     #[napi]
     pub async fn unlisten(&self, channel: String) -> napi::Result<()> {
         let inner = self.inner.clone();
-        let rt = ream_napi_core::shared_runtime();
-        rt.spawn(async move { inner.unlisten(&channel).await })
-            .await
-            .map_err(internal)?
-            .map_err(refused)
+        inner.unlisten(&channel).await.map_err(refused)
     }
 
     /// The next event as JSON, `null` once the listener is closed:
@@ -314,11 +266,7 @@ impl ReamListener {
     #[napi]
     pub async fn next(&self) -> napi::Result<Option<String>> {
         let inner = self.inner.clone();
-        let rt = ream_napi_core::shared_runtime();
-        let event = rt
-            .spawn(async move { inner.next().await })
-            .await
-            .map_err(internal)?;
+        let event = inner.next().await;
         Ok(event.map(|event| {
             match event {
                 atlas_db::ListenEvent::Notification {
@@ -344,10 +292,8 @@ impl ReamListener {
     #[napi]
     pub async fn close(&self) -> napi::Result<()> {
         let inner = self.inner.clone();
-        let rt = ream_napi_core::shared_runtime();
-        rt.spawn(async move { inner.close().await })
-            .await
-            .map_err(internal)
+        inner.close().await;
+        Ok(())
     }
 }
 
@@ -368,17 +314,13 @@ impl ReamTransaction {
     pub async fn query(&self, sql: String, params_json: String) -> napi::Result<String> {
         let tx = self.tx.clone();
         let params = parse_params(&params_json)?;
-
-        let rt = ream_napi_core::shared_runtime();
-        let rows = rt
-            .spawn(async move {
-                let mut guard = tx.lock().await;
-                let pinned = guard.as_mut().ok_or_else(finished)?;
-                pinned.query(&sql, &params).await
-            })
-            .await
-            .map_err(internal)?
-            .map_err(refused)?;
+        let rows = async move {
+            let mut guard = tx.lock().await;
+            let pinned = guard.as_mut().ok_or_else(finished)?;
+            pinned.query(&sql, &params).await
+        }
+        .await
+        .map_err(refused)?;
 
         serde_json::to_string(&row_json::RowsAsObjects(&rows)).map_err(internal)
     }
@@ -389,29 +331,25 @@ impl ReamTransaction {
     pub async fn execute(&self, sql: String, params_json: String) -> napi::Result<String> {
         let tx = self.tx.clone();
         let params = parse_params(&params_json)?;
-
-        let rt = ream_napi_core::shared_runtime();
-        let result = rt
-            .spawn(async move {
-                let mut guard = tx.lock().await;
-                let pinned = guard.as_mut().ok_or_else(finished)?;
-                // MySQL SAVEPOINT/RELEASE/ROLLBACK TO can't be prepared (error 1295);
-                // they must run over the text protocol via sqlx `raw_sql`, whose future
-                // isn't `Send`. Run it synchronously on this worker thread with
-                // `block_in_place` + `block_on` (documented tokio escape hatch) so the
-                // spawned future stays `Send` while the statement still executes on the
-                // shared runtime that owns the connection.
-                if pinned.wants_text_protocol(&sql) {
-                    tokio::task::block_in_place(|| {
-                        tokio::runtime::Handle::current().block_on(pinned.execute_text(&sql))
-                    })
-                } else {
-                    pinned.execute(&sql, &params).await
-                }
-            })
-            .await
-            .map_err(internal)?
-            .map_err(refused)?;
+        let result = async move {
+            let mut guard = tx.lock().await;
+            let pinned = guard.as_mut().ok_or_else(finished)?;
+            // MySQL SAVEPOINT/RELEASE/ROLLBACK TO can't be prepared (error 1295);
+            // they must run over the text protocol via sqlx `raw_sql`, whose future
+            // isn't `Send`. Run it synchronously on this worker thread with
+            // `block_in_place` + `block_on` (documented tokio escape hatch) so the
+            // future stays `Send` while the statement still executes on the
+            // runtime that owns the connection.
+            if pinned.wants_text_protocol(&sql) {
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(pinned.execute_text(&sql))
+                })
+            } else {
+                pinned.execute(&sql, &params).await
+            }
+        }
+        .await
+        .map_err(refused)?;
 
         serde_json::to_string(&result).map_err(internal)
     }
@@ -421,13 +359,11 @@ impl ReamTransaction {
     #[napi]
     pub async fn commit(&self) -> napi::Result<()> {
         let tx = self.tx.clone();
-        let rt = ream_napi_core::shared_runtime();
-        rt.spawn(async move {
+        async move {
             let pinned = tx.lock().await.take().ok_or_else(finished)?;
             pinned.commit().await
-        })
+        }
         .await
-        .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
         .map_err(refused)
     }
 
@@ -435,13 +371,11 @@ impl ReamTransaction {
     #[napi]
     pub async fn rollback(&self) -> napi::Result<()> {
         let tx = self.tx.clone();
-        let rt = ream_napi_core::shared_runtime();
-        rt.spawn(async move {
+        async move {
             let pinned = tx.lock().await.take().ok_or_else(finished)?;
             pinned.rollback().await
-        })
+        }
         .await
-        .map_err(|e| napi::Error::new(napi::Status::GenericFailure, format!("{}", e)))?
         .map_err(refused)
     }
 }
