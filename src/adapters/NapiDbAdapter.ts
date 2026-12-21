@@ -104,7 +104,8 @@ function reviveRows(rows: unknown): void {
 	if (!Array.isArray(rows)) return;
 	for (const row of rows) {
 		if (typeof row !== "object" || row === null) continue;
-		for (const [column, cell] of Object.entries(row)) {
+		for (const column of Object.keys(row)) {
+			const cell: unknown = Reflect.get(row, column);
 			if (!isEnvelopeShaped(cell)) continue;
 			if (typeof cell.$bytes === "string") {
 				Reflect.set(

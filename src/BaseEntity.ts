@@ -13,9 +13,11 @@
 
 import {
 	columnNameOf,
+	getColumnKeys,
 	getColumnMetadata,
 	getDateColumnConfig,
 	getPrimaryKey,
+	getRelationKeys,
 	getRelationMetadata,
 	serializedNameOf,
 } from "./decorators/entity.js";
@@ -228,6 +230,8 @@ export type RelationProxy =
 	| HasManyThroughRelationProxy;
 
 export type { ColumnSerializeConfig };
+
+const NO_KEYS: ReadonlySet<string> = new Set<string>();
 
 /**
  * Internal reserved keys on BaseEntity that must never be treated as database
@@ -506,8 +510,7 @@ export class BaseEntity {
 	 */
 	#attributeKeys(): string[] {
 		const ctor = this.constructor;
-		const relations = isEntityClass(ctor) ? getRelationMetadata(ctor) : [];
-		const relationKeys = new Set(relations.map((r) => r.propertyKey));
+		const relationKeys = isEntityClass(ctor) ? getRelationKeys(ctor) : NO_KEYS;
 		return Object.keys(this).filter(
 			(key) => !INTERNAL_KEYS.has(key) && !relationKeys.has(key),
 		);
@@ -979,13 +982,11 @@ export class BaseEntity {
 	protected serializeAttributes(): Record<string, unknown> {
 		const ctor = entityClassOf(this);
 		const serializeConfig = getColumnSerializeConfig(ctor);
-		const relKeys = new Set(
-			getRelationMetadata(ctor).map((r) => r.propertyKey),
-		);
+		const relKeys = getRelationKeys(ctor);
 		// Only DECLARED @column.date/dateTime columns get ISO'd — a business value
 		// object that happens to expose toISO() on a non-date column is left intact.
 		const dateCols = getDateColumnConfig(ctor);
-		const declared = new Set(getColumnMetadata(ctor).map((c) => c.propertyKey));
+		const declared = getColumnKeys(ctor);
 		const result: Record<string, unknown> = {};
 		for (const key of Object.keys(this)) {
 			if (INTERNAL_KEYS.has(key)) continue;

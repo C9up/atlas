@@ -215,6 +215,9 @@ export interface DatabaseConnection {
 // ─── Repository ─────────────────────────────────────────────
 
 /** Logical column types Postgres won't coerce from a text-bound param. */
+/** Result column names a repository keeps the resolved property of. */
+const RESULT_KEY_CACHE_MAX = 256;
+
 const POSTGRES_CAST_TYPES = new Set([
 	"timestamp",
 	"timestamptz",
@@ -332,6 +335,7 @@ export class BaseRepository<T extends BaseEntity> {
 	#validColumns: Set<string>;
 	#columnMap: Map<string, string>; // property/db name → resolved db column (cached)
 	#columnByDbName: Map<string, string>; // resolved db column → property (for hydrate)
+	#resultKeyTargets = new Map<string, string | null>(); // result column name -> property (see #propertyOfResultKey)
 	#columnByAlias: Map<string, string>; // `columnsForSelect()` alias -> db column (for hydrate)
 	#dateColumns: Record<string, DateColumnConfig>;
 	/**
@@ -2215,23 +2219,9 @@ export class BaseRepository<T extends BaseEntity> {
 	 * is not written.
 	 */
 	#consumeRow(entity: T, row: Row, skipProperty?: string): void {
-		for (const [key, value] of Object.entries(row)) {
-			// Resolve against declared column metadata, not `in entity`: fields
-			// using Adonis' `declare field: T` pattern are not own-properties of
-			// a freshly constructed instance. The reverse db->property map is
-			// consulted first so an explicit `columnName` override resolves to the
-			// right property (where `snakeToCamel` alone would not). A
-			// `columnsForSelect()` alias stands for its column; Lucid tries it
-			// before the column name too.
-			const column = this.#columnByAlias.get(key) ?? key;
-			const camelKey = snakeToCamel(column);
-			const targetKey =
-				this.#columnByDbName.get(column) ??
-				(this.#validColumns.has(camelKey)
-					? camelKey
-					: this.#validColumns.has(column)
-						? column
-						: null);
+		for (const key of Object.keys(row)) {
+			const value = row[key];
+			const targetKey = this.#propertyOfResultKey(key);
 			if (!targetKey) {
 				// A column the model does not declare goes to `$extras`, as Lucid
 				// does (`this.$extras[key] = adapterResult[key]`). Dropping it lost
@@ -2247,6 +2237,39 @@ export class BaseRepository<T extends BaseEntity> {
 			// for its own null-handling, matching Adonis Lucid's contract.
 			entity.setProp(targetKey, this.#applyConsume(targetKey, value, entity));
 		}
+	}
+
+	/**
+	 * The property a returned column lands on, `null` for a column the model
+	 * does not declare. Resolved against declared column metadata, not `in
+	 * entity`: fields using Adonis' `declare field: T` pattern are not
+	 * own-properties of a freshly constructed instance. The reverse db->property
+	 * map is consulted first so an explicit `columnName` override resolves to the
+	 * right property (where `snakeToCamel` alone would not). A
+	 * `columnsForSelect()` alias stands for its column; Lucid tries it before the
+	 * column name too.
+	 *
+	 * The answer depends on the name alone (the maps are built once, in the
+	 * constructor), so it is kept per name: every row of a result set repeats the
+	 * same few names. The names come from the SQL the application wrote, never
+	 * from a value, and the table stops growing at {@link RESULT_KEY_CACHE_MAX}.
+	 */
+	#propertyOfResultKey(key: string): string | null {
+		const known = this.#resultKeyTargets.get(key);
+		if (known !== undefined) return known;
+		const column = this.#columnByAlias.get(key) ?? key;
+		const camelKey = snakeToCamel(column);
+		const target =
+			this.#columnByDbName.get(column) ??
+			(this.#validColumns.has(camelKey)
+				? camelKey
+				: this.#validColumns.has(column)
+					? column
+					: null);
+		if (this.#resultKeyTargets.size < RESULT_KEY_CACHE_MAX) {
+			this.#resultKeyTargets.set(key, target);
+		}
+		return target;
 	}
 
 	#hydrate(row: Record<string, unknown>): T {

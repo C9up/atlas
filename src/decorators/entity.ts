@@ -218,7 +218,7 @@ export interface RelationMetadata extends RelationOptions {
 /** @Entity('table_name') — marks a class as a database entity. */
 export function Entity(tableName: string): ClassDecorator {
 	return (target) => {
-		Reflect.defineMetadata(ENTITY_KEY, { tableName }, target);
+		defineMetadata(ENTITY_KEY, { tableName }, target);
 	};
 }
 
@@ -241,7 +241,7 @@ function ColumnBase(options?: ColumnOptions): PropertyDecorator {
 				consume: options?.consume,
 				columnName: options?.columnName,
 			});
-			Reflect.defineMetadata(COLUMNS_KEY, columns, target.constructor);
+			defineMetadata(COLUMNS_KEY, columns, target.constructor);
 		}
 
 		// Register serialize overrides on a separate map read by BaseEntity.toJSON.
@@ -266,11 +266,7 @@ function ColumnBase(options?: ColumnOptions): PropertyDecorator {
 		} else if (!Object.hasOwn(serializeMap, key)) {
 			serializeMap[key] = {};
 		}
-		Reflect.defineMetadata(
-			COLUMN_SERIALIZE_KEY,
-			serializeMap,
-			target.constructor,
-		);
+		defineMetadata(COLUMN_SERIALIZE_KEY, serializeMap, target.constructor);
 	};
 }
 
@@ -288,7 +284,7 @@ export function computed(): MethodDecorator {
 		const key = String(propertyKey);
 		if (!list.includes(key)) {
 			list.push(key);
-			Reflect.defineMetadata(COMPUTED_KEY, list, target.constructor);
+			defineMetadata(COMPUTED_KEY, list, target.constructor);
 		}
 	};
 }
@@ -324,7 +320,7 @@ function registerDateColumn(
 	const map: Record<string, DateColumnConfig> =
 		Reflect.getOwnMetadata(DATE_COLUMNS_KEY, ctor) ?? {};
 	map[String(propertyKey)] = config;
-	Reflect.defineMetadata(DATE_COLUMNS_KEY, map, ctor);
+	defineMetadata(DATE_COLUMNS_KEY, map, ctor);
 }
 
 /**
@@ -464,17 +460,9 @@ export function getDateColumnConfig(
 /** @PrimaryKey() — marks a property as the primary key. */
 export function PrimaryKey(options?: PrimaryKeyOptions): PropertyDecorator {
 	return (target, propertyKey) => {
-		Reflect.defineMetadata(
-			PRIMARY_KEY,
-			String(propertyKey),
-			target.constructor,
-		);
+		defineMetadata(PRIMARY_KEY, String(propertyKey), target.constructor);
 		if (options?.generated) {
-			Reflect.defineMetadata(
-				PRIMARY_KEY_GEN,
-				options.generated,
-				target.constructor,
-			);
+			defineMetadata(PRIMARY_KEY_GEN, options.generated, target.constructor);
 		}
 		// Register as a column, PROPAGATING the options so a typed PK records its
 		// SQL type — needed for the `::uuid` cast in WHERE/INSERT (otherwise a
@@ -634,7 +622,7 @@ function addRelation(target: object, relation: RelationMetadata): void {
 	const relations: RelationMetadata[] =
 		Reflect.getOwnMetadata(RELATIONS_KEY, target) ?? [];
 	relations.push(relation);
-	Reflect.defineMetadata(RELATIONS_KEY, relations, target);
+	defineMetadata(RELATIONS_KEY, relations, target);
 }
 
 /**
@@ -705,9 +693,47 @@ function mergedChainMetadata<T extends { propertyKey: string }>(
 	return merged;
 }
 
+/**
+ * Bumped by every write to the per-class metadata below. A merged read of a
+ * class is kept until the next write, so the hot paths (hydrating a row,
+ * serializing an entity) stop re-walking the prototype chain for it. Writes are
+ * the decorators, which run when a class is defined, so after boot the number
+ * no longer moves.
+ */
+let metadataEpoch = 0;
+
+function defineMetadata(key: symbol, value: unknown, target: object): void {
+	metadataEpoch++;
+	Reflect.defineMetadata(key, value, target);
+}
+
+/** The merged metadata of one key per class, valid for the epoch it was read at. */
+class MergedMetadata<T extends { propertyKey: string }> {
+	readonly #key: symbol;
+	readonly #reads = new WeakMap<object, { epoch: number; merged: T[] }>();
+
+	constructor(key: symbol) {
+		this.#key = key;
+	}
+
+	/** A fresh array each time: callers are free to sort or edit it. */
+	read(target: object): T[] {
+		const hit = this.#reads.get(target);
+		if (hit !== undefined && hit.epoch === metadataEpoch) {
+			return hit.merged.slice();
+		}
+		const merged = mergedChainMetadata<T>(this.#key, target);
+		this.#reads.set(target, { epoch: metadataEpoch, merged });
+		return merged.slice();
+	}
+}
+
+const mergedColumns = new MergedMetadata<ColumnMetadata>(COLUMNS_KEY);
+const mergedRelations = new MergedMetadata<RelationMetadata>(RELATIONS_KEY);
+
 /** Get column metadata for a class, inherited columns included (a fresh array). */
 export function getColumnMetadata(target: Constructor): ColumnMetadata[] {
-	return mergedChainMetadata<ColumnMetadata>(COLUMNS_KEY, target);
+	return mergedColumns.read(target);
 }
 
 /** Get primary key property name. A `static primaryKey` (AdonisJS Lucid) wins over the `@PrimaryKey()` decorator. */
@@ -920,7 +946,37 @@ export function defaultRelationForeignKey(
 
 /** Get relation metadata for a class, inherited relations included (a fresh array). */
 export function getRelationMetadata(target: Constructor): RelationMetadata[] {
-	return mergedChainMetadata<RelationMetadata>(RELATIONS_KEY, target);
+	return mergedRelations.read(target);
+}
+
+type KeyReads = WeakMap<object, { epoch: number; keys: ReadonlySet<string> }>;
+
+function keysOf(
+	reads: KeyReads,
+	target: object,
+	entries: () => { propertyKey: string }[],
+): ReadonlySet<string> {
+	const hit = reads.get(target);
+	if (hit !== undefined && hit.epoch === metadataEpoch) return hit.keys;
+	const keys = new Set(entries().map((entry) => entry.propertyKey));
+	reads.set(target, { epoch: metadataEpoch, keys });
+	return keys;
+}
+
+const relationKeyReads: KeyReads = new WeakMap();
+const columnKeyReads: KeyReads = new WeakMap();
+
+/**
+ * The property names of a class's relations, for code that must tell a
+ * relation from a column on every row. Shared: not to be edited.
+ */
+export function getRelationKeys(target: Constructor): ReadonlySet<string> {
+	return keysOf(relationKeyReads, target, () => getRelationMetadata(target));
+}
+
+/** The property names of a class's declared columns. Shared: not to be edited. */
+export function getColumnKeys(target: Constructor): ReadonlySet<string> {
+	return keysOf(columnKeyReads, target, () => getColumnMetadata(target));
 }
 
 // ─── Soft Deletes ────────────────────────────────────────────
@@ -930,7 +986,7 @@ const SOFT_DELETE_KEY = Symbol("atlas:softDeletes");
 /** @SoftDeletes() — marks entity as soft-deletable via deleted_at column. */
 export function SoftDeletes(): ClassDecorator {
 	return (target) => {
-		Reflect.defineMetadata(SOFT_DELETE_KEY, true, target);
+		defineMetadata(SOFT_DELETE_KEY, true, target);
 		// Auto-add deleted_at as a column
 		const columns: ColumnMetadata[] =
 			Reflect.getOwnMetadata(COLUMNS_KEY, target) ?? [];
@@ -940,7 +996,7 @@ export function SoftDeletes(): ClassDecorator {
 				type: "timestamp",
 				nullable: true,
 			});
-			Reflect.defineMetadata(COLUMNS_KEY, columns, target);
+			defineMetadata(COLUMNS_KEY, columns, target);
 		}
 	};
 }
