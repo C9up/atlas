@@ -539,12 +539,13 @@ export function compileStatementNative(
 	dialect: AtlasDialect = defaultDialect,
 ): CompiledStatement {
 	const binding = nativeBinding();
+	const held = new HeldValues();
 	let json: string;
 	try {
 		json = binding.compileStatement(
 			JSON.stringify(
 				withRegistryCasts(liftRawWriteValues(spec, dialect)),
-				lowerSpecValue(dialect),
+				held.replacer(lowerSpecValue(dialect)),
 			),
 			dialect,
 		);
@@ -566,7 +567,43 @@ export function compileStatementNative(
 		}
 		throw fromNativeError(error);
 	}
-	return JSON.parse(json);
+	return held.restore(json);
+}
+
+/**
+ * The values of one statement that JSON has no form for: bytes, which it wrote
+ * as `{"0":1,"1":2}` and stored as that text, and a `BigInt`, which it throws
+ * on. The compiler only moves a value from the spec to the params, so each
+ * crosses as a mark and is put back, itself, in what comes out.
+ */
+class HeldValues {
+	readonly #values: unknown[] = [];
+	/** Made for this statement, so no data object can pass for a mark. */
+	readonly #mark = `$held:${Math.random().toString(36).slice(2)}`;
+
+	replacer(
+		lower: (this: unknown, key: string, value: unknown) => unknown,
+	): (this: unknown, key: string, value: unknown) => unknown {
+		const hold = (value: unknown): object => ({
+			[this.#mark]: this.#values.push(value) - 1,
+		});
+		return function (key, value) {
+			// A `Buffer` is its own `toJSON()` by now: read it from its holder.
+			const raw: unknown = Reflect.get(Object(this), key);
+			return raw instanceof Uint8Array || typeof raw === "bigint"
+				? hold(raw)
+				: lower.call(this, key, value);
+		};
+	}
+
+	restore(json: string): CompiledStatement {
+		if (this.#values.length === 0) return JSON.parse(json);
+		return JSON.parse(json, (_key, value: unknown) => {
+			if (!isRecord(value)) return value;
+			const at = value[this.#mark];
+			return typeof at === "number" ? this.#values[at] : value;
+		});
+	}
 }
 
 /**
