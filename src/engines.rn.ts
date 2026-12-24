@@ -7,6 +7,7 @@
 import { hasNativeModule, nativeModule } from "@c9up/orbit/modules";
 import type { NapiModule, NativeBinding } from "./engines.js";
 import {
+	E_ATLAS_CONNECTION_FAILED,
 	E_ATLAS_DB_DRIVER_NOT_FOUND,
 	E_ATLAS_LISTEN_UNSUPPORTED,
 	E_ATLAS_NAPI_NOT_FOUND,
@@ -51,6 +52,52 @@ const statements = (db: AtlasDb, handle: number) => ({
 		db.execute(handle, sql, paramsJson),
 });
 
+/** How long a transaction waits for its turn: sqlx's own limit, on Node. */
+const PATIENCE_MS = 30_000;
+
+/**
+ * SQLite has one writer at a time, and the driver one connection for them:
+ * each transaction asks for its turn, and gets the function that ends it.
+ */
+export function oneAtATime(): () => Promise<() => void> {
+	let busy = false;
+	const waiting: Array<() => void> = [];
+	const end = (): void => {
+		const next = waiting.shift();
+		if (next === undefined) busy = false;
+		else next();
+	};
+	/** Ending twice (a rollback after a refused commit) ends one turn. */
+	const turn = (): (() => void) => {
+		let ended = false;
+		return () => {
+			if (!ended) end();
+			ended = true;
+		};
+	};
+	return () => {
+		if (!busy) {
+			busy = true;
+			return Promise.resolve(turn());
+		}
+		return new Promise((resolve, reject) => {
+			const start = (): void => {
+				clearTimeout(timer);
+				resolve(turn());
+			};
+			const timer = setTimeout(() => {
+				waiting.splice(waiting.indexOf(start), 1);
+				reject(
+					new E_ATLAS_CONNECTION_FAILED([
+						"a transaction waited 30 s for another to end: inside one, use its client alone",
+					]),
+				);
+			}, PATIENCE_MS);
+			waiting.push(start);
+		});
+	};
+}
+
 export function loadNativeDb(): NapiModule {
 	const db = atlasDb();
 	return {
@@ -58,6 +105,7 @@ export function loadNativeDb(): NapiModule {
 			async connect(url, _poolMin, _poolMax, pragmas) {
 				const handle = await db.connect(url, pragmas ?? []);
 				const run = statements(db, handle);
+				const turn = oneAtATime();
 				return {
 					...run,
 					// SQLite has no statement timeout; the Node driver ignores it too.
@@ -65,11 +113,18 @@ export function loadNativeDb(): NapiModule {
 					executeTimed: run.execute,
 					runInTransaction: (batchJson) => db.batch(handle, batchJson),
 					async begin(isolationLevel) {
-						const trx = await db.begin(handle, isolationLevel ?? null);
+						const end = await turn();
+						let trx: number;
+						try {
+							trx = await db.begin(handle, isolationLevel ?? null);
+						} catch (error) {
+							end();
+							throw error;
+						}
 						return {
 							...statements(db, trx),
-							commit: () => db.commit(trx),
-							rollback: () => db.rollback(trx),
+							commit: () => db.commit(trx).finally(end),
+							rollback: () => db.rollback(trx).finally(end),
 						};
 					},
 					async ping() {
