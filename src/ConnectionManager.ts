@@ -6,7 +6,7 @@
  * connections at runtime.
  */
 
-import { EventEmitter } from "node:events";
+import { EventEmitter } from "#platform";
 import type { ConnectionConfig } from "./AtlasProvider.js";
 import {
 	type AsyncDatabaseConnection,

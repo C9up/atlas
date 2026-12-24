@@ -150,3 +150,6 @@ export abstract class Migration {
 		return this.schema.toSQL();
 	}
 }
+
+/** A migration's class, as the runner makes one of it. */
+export type MigrationClass = new (dialect?: AtlasDialect) => Migration;

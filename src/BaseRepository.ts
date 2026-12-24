@@ -4,9 +4,9 @@
  * @implements FR29, FR31, FR35
  */
 
-import { randomUUID } from "node:crypto";
 import { DateTime } from "@c9up/chronos";
 import { dateTimeAtlasAdapter } from "@c9up/chronos/atlas";
+import { randomUUID } from "#platform";
 import type {
 	QueryMeta,
 	TransactionOptions,

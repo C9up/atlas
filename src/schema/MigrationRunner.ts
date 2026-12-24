@@ -4,16 +4,18 @@
  * @implements FR34
  */
 
-import { randomUUID } from "node:crypto";
-import { readFileSync, readlinkSync } from "node:fs";
-import * as fsp from "node:fs/promises";
-import { hostname } from "node:os";
-import * as path from "node:path";
-import { pathToFileURL } from "node:url";
 import type { Exception } from "@c9up/flare";
 import {
+	discoverMigrations,
+	holderIsGone,
+	loadMigrationClass,
+	mintLockToken,
+	pathExists,
+	readSchemaDumpManifest,
+	readTextFile,
+} from "#migration-host";
+import {
 	E_ATLAS_MIGRATION_COMPILE_EMPTY,
-	E_ATLAS_MIGRATION_DUPLICATE,
 	E_ATLAS_MIGRATION_INVALID,
 	E_ATLAS_MIGRATION_INVALID_TABLE_NAME,
 	E_DEFER_REQUIRES_TRANSACTION,
@@ -26,16 +28,7 @@ import {
 } from "../errors.js";
 import { type AtlasDialect, compileStatementNative } from "../query/native.js";
 import { isProductionEnvironment } from "../utils/environment.js";
-import {
-	assertPathInsideBase,
-	assertSafeName,
-	pathExists,
-} from "../utils/safePath.js";
-import {
-	isScriptFile,
-	SCRIPT_EXTENSIONS,
-	scriptName,
-} from "../utils/scriptFile.js";
+import { assertSafeName } from "../utils/safeName.js";
 import {
 	type CatalogConnection,
 	columnExists,
@@ -48,116 +41,18 @@ import {
 	isReadOnlyStatement,
 	runAsDryRun,
 } from "./dryRunScope.js";
-import type { DeferredMigrationCallback, Migration } from "./Migration.js";
-import { readSchemaDumpManifest } from "./SchemaDumper.js";
+import { readLockToken } from "./lockToken.js";
+import type {
+	DeferredMigrationCallback,
+	Migration,
+	MigrationClass,
+} from "./Migration.js";
 import { splitSqlStatements } from "./sqlSplit.js";
 
 const DEFAULT_TABLE = "ream_migrations";
 const TABLE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** The single lock row's fixed primary key — the lock is always this one row. */
 const LOCK_ROW_ID = 1;
-
-/**
- * The running kernel and pid namespace this process lives in, or `undefined`
- * where they cannot be read (not Linux, `/proc` hidden).
- *
- * A pid only means something to a process that shares its kernel and its pid
- * namespace, and a hostname proves neither: cloned VMs, a fixed compose
- * `hostname:`, `hostNetwork` pods and every default `localhost` share one. The
- * boot id is random per boot of a kernel, so it names the machine (containers
- * share their host's); the namespace inode then tells two containers on that
- * kernel apart. Read once: neither changes while the process runs.
- */
-let processIdentityCache: string | null | undefined;
-function processIdentity(): string | undefined {
-	if (processIdentityCache === undefined) {
-		processIdentityCache = null;
-		try {
-			const boot = readFileSync(
-				"/proc/sys/kernel/random/boot_id",
-				"utf8",
-			).trim();
-			const namespace = /^pid:\[(\d+)\]$/.exec(
-				readlinkSync("/proc/self/ns/pid"),
-			);
-			if (/^[0-9a-f-]{36}$/.test(boot) && namespace?.[1] !== undefined) {
-				processIdentityCache = `${boot}:${namespace[1]}`;
-			}
-		} catch {
-			// No identity: a lock this process takes is never reclaimed by anyone.
-		}
-	}
-	return processIdentityCache ?? undefined;
-}
-
-/**
- * Who holds the migration lock, in a form a later run can act on.
- *
- * The token has to be unique — reading it back is what tells a writer it won
- * the conditional UPDATE — but a bare UUID says nothing about the holder, so a
- * lock abandoned by a killed process looked exactly like one a live migration
- * is using. Carrying the pid, the host and the process identity (kernel boot +
- * pid namespace) makes the difference checkable:
- * `<pid>@<host>/<boot id>:<pid ns inode>/<uuid>`, or `<pid>@<host>/<uuid>` where
- * the identity cannot be read, which no run ever reclaims.
- */
-function mintLockToken(): string {
-	const identity = processIdentity();
-	const scope = identity === undefined ? "" : `${identity}/`;
-	return `${process.pid}@${hostname()}/${scope}${randomUUID()}`;
-}
-
-/** The pid, host and process identity a token names, for the tokens that carry them. */
-function readLockToken(
-	token: string,
-): { pid: number; host: string; identity: string | undefined } | undefined {
-	const matched = /^(\d+)@([^/]*)\/(?:([0-9a-f-]{36}:\d+)\/)?/.exec(token);
-	if (matched === null) return undefined;
-	const [, pid, host, identity] = matched;
-	if (pid === undefined || host === undefined) return undefined;
-	return { pid: Number(pid), host, identity };
-}
-
-/** The `code` of a Node system error, without asserting the error's shape. */
-function errnoCode(error: unknown): string | undefined {
-	if (typeof error !== "object" || error === null) return undefined;
-	const code = Reflect.get(error, "code");
-	return typeof code === "string" ? code : undefined;
-}
-
-/**
- * Is the process that took this lock gone?
- *
- * Only answerable for a lock taken by a process on THIS kernel, in THIS pid
- * namespace: a pid means nothing anywhere else, and a matching hostname does
- * not prove the holder is here — guessing is how two migrations end up running
- * at once. A token without that identity (minted where it could not be read,
- * or by an older atlas) is never reclaimed; `migration:unlock` clears it.
- * Signal 0 sends nothing — it only asks whether the process is still there —
- * and `EPERM` means it is, owned by another user. Anything short of a definite
- * "no such process" leaves the lock alone.
- *
- * A recycled pid can only make this answer "still running", which is the
- * behaviour there was before.
- */
-function holderIsGone(token: string): boolean {
-	const held = readLockToken(token);
-	const identity = processIdentity();
-	if (
-		held === undefined ||
-		identity === undefined ||
-		held.identity !== identity ||
-		held.host !== hostname()
-	) {
-		return false;
-	}
-	try {
-		process.kill(held.pid, 0);
-		return false;
-	} catch (error) {
-		return errnoCode(error) === "ESRCH";
-	}
-}
 
 /** Name the holder in a failure, when the token says who it is. */
 function describeHolder(token: string | undefined): string {
@@ -258,6 +153,7 @@ export interface MigrationStatus {
 export class MigrationRunner {
 	#db: DatabaseAdapter;
 	#migrationsDir: string;
+	#migrations: Readonly<Record<string, MigrationClass>> | undefined;
 	#dialect: AtlasDialect;
 	#tableName: string;
 
@@ -291,7 +187,8 @@ export class MigrationRunner {
 	#disableRollbacksInProduction: boolean;
 	#disableLocks: boolean;
 	#disableTransactions: boolean;
-	#naturalSort: boolean;
+	/** Plain lexicographic (UTF-16) when undefined, right for the fixed-width Date.now() prefixes. */
+	#order: ((a: string, b: string) => number) | undefined;
 	#lockTableName: string;
 	/** Token identifying the lock WE hold, so release only clears our own lock. */
 	#lockToken: string | undefined;
@@ -300,6 +197,12 @@ export class MigrationRunner {
 		db: DatabaseAdapter,
 		options?: {
 			migrationsDir?: string;
+			/**
+			 * The migrations themselves, by name, instead of a folder of files:
+			 * for a bundled app, which has none. They run in the order of their
+			 * names, which are what the tracking table keeps: never rename one.
+			 */
+			migrations?: Readonly<Record<string, MigrationClass>>;
 			dialect?: AtlasDialect;
 			tableName?: string;
 			/**
@@ -335,6 +238,7 @@ export class MigrationRunner {
 	) {
 		this.#db = db;
 		this.#migrationsDir = options?.migrationsDir ?? "database/migrations";
+		this.#migrations = options?.migrations;
 		this.#dialect = options?.dialect ?? "sqlite";
 		this.#tableName =
 			options?.tableName === undefined
@@ -346,7 +250,7 @@ export class MigrationRunner {
 			options?.disableRollbacksInProduction ?? true;
 		this.#disableLocks = options?.disableLocks ?? false;
 		this.#disableTransactions = options?.disableTransactions ?? false;
-		this.#naturalSort = options?.naturalSort ?? false;
+		this.#order = options?.naturalSort ? naturally : undefined;
 		this.#lockTableName = `${this.#tableName}_lock`;
 	}
 
@@ -702,7 +606,7 @@ export class MigrationRunner {
 			: [];
 		const appliedMap = new Map(applied.map((r) => [r.name, r.batch]));
 
-		const files = await this.#discoverFiles();
+		const files = await this.#discover();
 		return files.map((f) => ({
 			name: f,
 			status: appliedMap.has(f) ? "applied" : "pending",
@@ -737,7 +641,7 @@ export class MigrationRunner {
 			unions: [],
 		});
 		const appliedNames = new Set(applied.map((r) => r.name));
-		const files = await this.#discoverFiles();
+		const files = await this.#discover();
 		const pending = files.filter((f) => !appliedNames.has(f));
 
 		if (pending.length === 0) {
@@ -1049,7 +953,7 @@ export class MigrationRunner {
 	 * directly to seed a fresh database from a committed dump.
 	 */
 	async loadDump(sqlPath: string): Promise<void> {
-		const sql = await fsp.readFile(sqlPath, "utf8");
+		const sql = await readTextFile(sqlPath);
 		for (const statement of splitSqlStatements(sql, this.#dialect)) {
 			await this.#db.execute(statement, []);
 		}
@@ -1217,9 +1121,7 @@ export class MigrationRunner {
 			);
 			for (const r of applied) appliedNames.add(r.name);
 		}
-		const files = (await this.#discoverFiles()).filter(
-			(f) => !appliedNames.has(f),
-		);
+		const files = (await this.#discover()).filter((f) => !appliedNames.has(f));
 
 		const result: Array<{ name: string; sql: string[] }> = [];
 		for (const name of files) {
@@ -1268,60 +1170,12 @@ export class MigrationRunner {
 		return rows[0]?.max ?? 0;
 	}
 
-	/** Discover migration files sorted by name. Async — never blocks the event loop. */
-	/**
-	 * Discover migration names (file names without extension), sorted. Two
-	 * files with one name (`x.ts` beside its compiled `x.js`) are refused:
-	 * both used to be discovered and the migration ran twice in one batch.
-	 */
-	async #discoverFiles(): Promise<string[]> {
-		let entries: string[];
-		try {
-			entries = await fsp.readdir(this.#migrationsDir);
-		} catch (err) {
-			// Missing directory → no migrations. Any other error propagates.
-			if (err instanceof Error && "code" in err && err.code === "ENOENT") {
-				return [];
-			}
-			throw err;
+	/** The migrations' names, in the order they run. */
+	async #discover(): Promise<string[]> {
+		if (this.#migrations === undefined) {
+			return discoverMigrations(this.#migrationsDir, this.#order);
 		}
-		const files = entries.filter(isScriptFile);
-		// naturalSort (Lucid): numeric-aware so `2_x` < `10_x`. Default: plain
-		// lexicographic (UTF-16), correct for fixed-width Date.now() prefixes.
-		files.sort(
-			this.#naturalSort
-				? (a, b) =>
-						a.localeCompare(b, undefined, {
-							numeric: true,
-							sensitivity: "base",
-						})
-				: undefined,
-		);
-		const seen = new Map<string, string>();
-		for (const file of files) {
-			const name = scriptName(file);
-			const other = seen.get(name);
-			if (other !== undefined) throw duplicateMigration(name, other, file);
-			seen.set(name, file);
-		}
-		return [...seen.keys()];
-	}
-
-	/** The one script file holding the migration `name`. */
-	async #migrationFile(name: string): Promise<string> {
-		const found: string[] = [];
-		for (const ext of SCRIPT_EXTENSIONS) {
-			const candidate = path.join(this.#migrationsDir, `${name}${ext}`);
-			if (await pathExists(candidate)) found.push(candidate);
-		}
-		const [file, other] = found;
-		if (file === undefined) {
-			throw new E_MISSING_SCHEMA_FILES([name]);
-		}
-		if (other !== undefined) {
-			throw duplicateMigration(name, path.basename(file), path.basename(other));
-		}
-		return file;
+		return Object.keys(this.#migrations).sort(this.#order);
 	}
 
 	/** Validate migration name — delegates to the shared safe-path helpers. */
@@ -1332,28 +1186,15 @@ export class MigrationRunner {
 	/** Load and instantiate a migration class. */
 	async #loadMigration(name: string): Promise<Migration> {
 		this.#assertSafeName(name);
-		await assertPathInsideBase(
-			this.#migrationsDir,
-			`${name}.ts`,
-			invalidMigration,
-			"Migration",
-		);
-
-		const filePath = await this.#migrationFile(name);
-
-		// ESM dynamic import on Windows REQUIRES a file:// URL — a bare
-		// `C:\…` path triggers ERR_UNSUPPORTED_ESM_URL_SCHEME. `pathToFileURL`
-		// normalizes both Windows and POSIX paths to a valid URL.
-		const mod = await import(pathToFileURL(path.resolve(filePath)).href);
-		const MigrationClass = mod.default;
-
-		if (!MigrationClass || typeof MigrationClass !== "function") {
-			throw new E_ATLAS_MIGRATION_INVALID([
-				`Migration ${name} must export a default class`,
-			]);
+		if (this.#migrations === undefined) {
+			const Loaded = await loadMigrationClass(this.#migrationsDir, name);
+			return new Loaded(this.#dialect);
 		}
-
-		return new MigrationClass(this.#dialect);
+		const Given = Object.hasOwn(this.#migrations, name)
+			? this.#migrations[name]
+			: undefined;
+		if (Given === undefined) throw new E_MISSING_SCHEMA_FILES([name]);
+		return new Given(this.#dialect);
 	}
 }
 
@@ -1361,14 +1202,9 @@ function invalidMigration(message: string): Exception {
 	return new E_ATLAS_MIGRATION_INVALID([message]);
 }
 
-function duplicateMigration(
-	name: string,
-	first: string,
-	second: string,
-): E_ATLAS_MIGRATION_DUPLICATE {
-	return new E_ATLAS_MIGRATION_DUPLICATE(
-		`Two files hold the migration '${name}': ${first} and ${second}.`,
-	);
+/** Numeric-aware (Lucid's `naturalSort`), so `2_x` < `10_x`. */
+function naturally(a: string, b: string): number {
+	return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 
 /**

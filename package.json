@@ -14,6 +14,20 @@
     "stubs",
     "src"
   ],
+  "imports": {
+    "#engines": {
+      "react-native": "./src/engines.rn.ts",
+      "default": "./src/engines.ts"
+    },
+    "#migration-host": {
+      "react-native": "./src/schema/migrationHost.rn.ts",
+      "default": "./src/schema/migrationHost.ts"
+    },
+    "#platform": {
+      "react-native": "./src/platform/orbit.ts",
+      "default": "./src/platform/node.ts"
+    }
+  },
   "exports": {
     ".": {
       "types": "./src/index.ts",
@@ -39,7 +53,12 @@
       "types": "./src/orm.ts",
       "import": "./src/orm.ts"
     },
+    "./orbit": {
+      "types": "./src/orbit.ts",
+      "import": "./src/orbit.ts"
+    },
     "./schema": {
+      "react-native": "./src/lucid-schema.rn.ts",
       "types": "./src/lucid-schema.ts",
       "import": "./src/lucid-schema.ts"
     },
@@ -92,6 +111,7 @@
   },
   "peerDependencies": {
     "@c9up/helix": "^0.2.0",
+    "@c9up/orbit": ">=0.1.4",
     "@c9up/ream": "^0.2.26",
     "@faker-js/faker": "^10.4.1"
   },
@@ -102,6 +122,9 @@
     "@c9up/helix": {
       "optional": true
     },
+    "@c9up/orbit": {
+      "optional": true
+    },
     "@c9up/ream": {
       "optional": true
     }
@@ -109,6 +132,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",
     "@c9up/helix": "^0.2.0",
+    "@c9up/orbit": "^0.1.4",
     "@c9up/ream": "^0.2.25",
     "@faker-js/faker": "^10.6.0",
     "@types/node": "^22.20.1",
@@ -123,6 +147,23 @@
   "publishConfig": {
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
+    "imports": {
+      "#engines": {
+        "react-native": "./dist/engines.rn.js",
+        "types": "./dist/engines.d.ts",
+        "default": "./dist/engines.js"
+      },
+      "#migration-host": {
+        "react-native": "./dist/schema/migrationHost.rn.js",
+        "types": "./dist/schema/migrationHost.d.ts",
+        "default": "./dist/schema/migrationHost.js"
+      },
+      "#platform": {
+        "react-native": "./dist/platform/orbit.js",
+        "types": "./dist/platform/node.d.ts",
+        "default": "./dist/platform/node.js"
+      }
+    },
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
@@ -148,7 +189,12 @@
         "types": "./dist/orm.d.ts",
         "import": "./dist/orm.js"
       },
+      "./orbit": {
+        "types": "./dist/orbit.d.ts",
+        "import": "./dist/orbit.js"
+      },
       "./schema": {
+        "react-native": "./dist/lucid-schema.rn.js",
         "types": "./dist/lucid-schema.d.ts",
         "import": "./dist/lucid-schema.js"
       },

@@ -8,6 +8,7 @@
  */
 
 import { dateTimeAtlasAdapter } from "@c9up/chronos/atlas";
+import { base64ToText, environment, textToBase64 } from "#platform";
 import type { QueryMeta } from "./adapters/NapiDbAdapter.js";
 import {
 	BaseEntity,
@@ -611,8 +612,8 @@ export function setAtlasStrictMode(enabled: boolean): void {
 /** Current strict mode state — lazy env var read on first access. */
 export function isAtlasStrictMode(): boolean {
 	if (atlasStrictMode === undefined) {
-		atlasStrictMode =
-			process.env.ATLAS_STRICT === "1" || process.env.ATLAS_STRICT === "true";
+		const { ATLAS_STRICT } = environment();
+		atlasStrictMode = ATLAS_STRICT === "1" || ATLAS_STRICT === "true";
 	}
 	return atlasStrictMode;
 }
@@ -5459,7 +5460,7 @@ export class ModelQuery<T extends BaseEntity> {
 			// instead of a raw `SyntaxError` from JSON.parse.
 			let decoded: { v: unknown[] };
 			try {
-				const raw = Buffer.from(opts.cursor, "base64").toString("utf-8");
+				const raw = base64ToText(opts.cursor);
 				const parsed: unknown = JSON.parse(raw);
 				decoded =
 					isRecordOf(parsed) && Array.isArray(parsed.v)
@@ -5505,9 +5506,7 @@ export class ModelQuery<T extends BaseEntity> {
 		const last = items.at(-1);
 		const nextCursor =
 			hasMore && last
-				? Buffer.from(
-						JSON.stringify({ v: props.map((p) => last[p]) }),
-					).toString("base64")
+				? textToBase64(JSON.stringify({ v: props.map((p) => last[p]) }))
 				: null;
 		return { items, nextCursor, hasMore };
 	}

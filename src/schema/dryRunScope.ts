@@ -13,7 +13,7 @@
  * The scope follows the async call chain (AsyncLocalStorage), so it covers any
  * connection the migration reaches, and nothing outside the dry run.
  */
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage } from "#platform";
 import { E_ATLAS_DRY_RUN_WRITE } from "../errors.js";
 
 const scope = new AsyncLocalStorage<true>();

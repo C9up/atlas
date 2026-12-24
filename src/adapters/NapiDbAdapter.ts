@@ -2,16 +2,10 @@
  * NapiDbAdapter — bridges the Rust atlas-db NAPI binding to Atlas.
  */
 
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import {
-	E_ARRAY_PARAM,
-	E_ATLAS_DB_DRIVER_NOT_FOUND,
-	E_ATLAS_INVALID_PRAGMA,
-} from "../errors.js";
+import { loadNativeDb } from "#engines";
+import { base64ToBytes, bytesToBase64 } from "#platform";
+import { E_ARRAY_PARAM, E_ATLAS_INVALID_PRAGMA } from "../errors.js";
 import { emitDbQuery, hasDbQueryListeners } from "../events.js";
-import type { ReamDatabase as NapiReamDatabase } from "../native/generated.js";
 import { makeTransactionQueryBuilders } from "../query/DatabaseQueryBuilder.js";
 import {
 	assertNotDryRun,
@@ -29,12 +23,7 @@ import {
 import { dialectFromUrl } from "../utils/dialectFromUrl.js";
 import { isDevelopmentEnvironment } from "../utils/environment.js";
 import { fromNativeError, nativeCall } from "../utils/nativeErrors.js";
-import { ATLAS_PACKAGE_NAME, nativeRemedy } from "../utils/nativePackage.js";
 import { TRANSACTION_BRAND } from "../utils/transactionBrand.js";
-import {
-	missingFunctions,
-	nativeBinarySuffix,
-} from "../vendor/nativeBinary.js";
 import { createListen, type ListenFn } from "./listen.js";
 
 /**
@@ -56,7 +45,7 @@ function napiReplacer(
 	if (typeof value === "bigint") return { $bigint: value.toString() };
 	const raw = this[key];
 	if (raw instanceof Uint8Array) {
-		return { $bytes: Buffer.from(raw).toString("base64") };
+		return { $bytes: bytesToBase64(raw) };
 	}
 	return value;
 }
@@ -108,11 +97,7 @@ function reviveRows(rows: unknown): void {
 			const cell: unknown = Reflect.get(row, column);
 			if (!isEnvelopeShaped(cell)) continue;
 			if (typeof cell.$bytes === "string") {
-				Reflect.set(
-					row,
-					column,
-					Uint8Array.from(Buffer.from(cell.$bytes, "base64")),
-				);
+				Reflect.set(row, column, base64ToBytes(cell.$bytes));
 			} else if ("$json" in cell) {
 				Reflect.set(row, column, cell.$json);
 			}
@@ -281,45 +266,6 @@ export interface AsyncDatabaseConnection {
 	listen?: ListenFn;
 	close(): Promise<void>;
 	ping(): Promise<void>;
-}
-
-/**
- * What the `db.<platform>.node` binary exports.
- *
- * `ReamDatabase` and `ReamTransaction` come from `../native/generated.js`,
- * derived from the `#[napi]` items themselves, so neither can drift from the
- * Rust the way the restatement that used to sit here silently did. Run
- * `pnpm build:napi-types` after touching one of those signatures.
- *
- * Only `connect` is named: the class is a `#[napi(factory)]`, so there is no
- * usable constructor to reach for even though the binary exports the class.
- */
-interface NapiModule {
-	ReamDatabase: { connect: typeof NapiReamDatabase.connect };
-}
-
-/**
- * What a loaded `db.<platform>.node` lacks of {@link NapiModule}, by name.
- *
- * A stale build, or one from another version, loads just as well as the right
- * one and would otherwise fail on the first connect with "connect is not a
- * function", far from the load.
- */
-function missingDbExports(value: unknown): string[] {
-	if (
-		typeof value !== "object" ||
-		value === null ||
-		!("ReamDatabase" in value)
-	) {
-		return ["ReamDatabase"];
-	}
-	return missingFunctions(value.ReamDatabase, ["connect"]).map(
-		(name) => `ReamDatabase.${name}`,
-	);
-}
-
-function isNapiModule(value: unknown): value is NapiModule {
-	return missingDbExports(value).length === 0;
 }
 
 /** Connection retry / timeout knobs (see {@link createNapiConnection}). */
@@ -663,70 +609,3 @@ export async function createNapiConnection(
 
 // dialectFromUrl moved to ../utils/dialectFromUrl.ts — single source of truth
 // shared with AtlasProvider.
-
-/** Whether `cause` is Node's "no such module" (and not a module that failed to load). */
-function isModuleNotFound(cause: unknown): boolean {
-	return (
-		cause instanceof Error && Reflect.get(cause, "code") === "MODULE_NOT_FOUND"
-	);
-}
-
-/** The refusal for a driver that did not load; the load error is its `cause`. */
-function driverUnavailable(
-	suffix: string | undefined,
-	platformPackage: string | undefined,
-	cause?: unknown,
-): InstanceType<typeof E_ATLAS_DB_DRIVER_NOT_FOUND> {
-	return new E_ATLAS_DB_DRIVER_NOT_FOUND(
-		[
-			`Rust database driver not available. Fix: ${nativeRemedy("db", suffix, platformPackage)}`,
-		],
-		{ cause },
-	);
-}
-
-/**
- * Load the database driver, `db.<suffix>.node`: from the package root, where
- * a checkout builds it (`pnpm build:napi`), or, when that file is absent, from
- * the platform package `@c9up/atlas-<suffix>`, which carries it beside the
- * query compiler.
- *
- * The query compiler goes through the vendored loader, which only knows
- * `index.<suffix>.node`; this is the same order for the other binary. A local
- * file that exists but fails to load is reported, never replaced by the
- * installed one: that is a broken build to fix. The platform package has no
- * `exports`, so its `db.<suffix>.node` resolves as a subpath.
- */
-function loadNativeDb(): NapiModule {
-	const suffix = nativeBinarySuffix();
-	if (suffix === undefined) throw driverUnavailable(suffix, undefined);
-	const local = `db.${suffix}.node`;
-	const nodeRequire = createRequire(import.meta.url);
-	let loaded: unknown;
-	let platformPackage: string | undefined;
-	try {
-		// The package root is two levels up, from src/adapters and dist/adapters alike.
-		loaded = nodeRequire(
-			join(dirname(fileURLToPath(import.meta.url)), "..", "..", local),
-		);
-	} catch (cause) {
-		if (!isModuleNotFound(cause)) {
-			throw driverUnavailable(suffix, undefined, cause);
-		}
-		platformPackage = `${ATLAS_PACKAGE_NAME}-${suffix}`;
-		try {
-			loaded = nodeRequire(`${platformPackage}/${local}`);
-		} catch (packageCause) {
-			throw driverUnavailable(suffix, platformPackage, packageCause);
-		}
-	}
-	if (isNapiModule(loaded)) return loaded;
-	const fix =
-		platformPackage === undefined
-			? "rebuild it: cd packages/atlas && pnpm build:napi"
-			: `install the version of ${platformPackage} that ${ATLAS_PACKAGE_NAME} pins`;
-	throw new E_ATLAS_DB_DRIVER_NOT_FOUND([
-		`Rust database driver ${platformPackage ?? "at the package root"} (${local}) loaded, but it lacks ${missingDbExports(loaded).join(", ")}: ` +
-			`it is stale or from another version. Fix: ${fix}.`,
-	]);
-}

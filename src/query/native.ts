@@ -1,12 +1,12 @@
 /**
- * Native query compiler loader — loads the Rust NAPI binary.
+ * Native query compiler loader — the Rust compiler `#engines` loads.
  *
  * @implements FR36
  */
 
+import { loadCompiler, type NativeBinding } from "#engines";
 import {
 	E_ATLAS_DIALECT_MISMATCH,
-	E_ATLAS_NAPI_NOT_FOUND,
 	E_ATLAS_NON_FINITE_NUMBER,
 	E_ATLAS_RAW_BINDINGS,
 	E_ATLAS_RAW_VALUE,
@@ -18,44 +18,9 @@ import {
 	emitUnsafeStatement,
 	hasUnsafeStatementListeners,
 } from "../events.js";
-import type {
-	checkArithmeticTail,
-	compileStatement,
-	NamedBindings,
-	namedToPositional as nativeNamedToPositional,
-} from "../native/generated.js";
+import type { NamedBindings } from "../native/generated.js";
 import { fromNativeError } from "../utils/nativeErrors.js";
-import { ATLAS_PACKAGE_NAME, nativeRemedy } from "../utils/nativePackage.js";
-import { hasFunctions, loadNativeBinary } from "../vendor/nativeBinary.js";
 import { RawSql } from "./RawSql.js";
-
-/**
- * What this module calls on the `index.<platform>.node` binary.
- *
- * The signature comes from `../native/generated.js`, derived from the `#[napi]`
- * items themselves, so it cannot drift from the Rust the way a restatement
- * here silently would. Run `pnpm build:napi-types` after touching one. The
- * guard checks the same name at load: a stale binary loads just as well.
- */
-interface NativeBinding {
-	checkArithmeticTail: typeof checkArithmeticTail;
-	compileStatement: typeof compileStatement;
-	namedToPositional: typeof nativeNamedToPositional;
-}
-
-const NATIVE_CALLS = [
-	"checkArithmeticTail",
-	"compileStatement",
-	"namedToPositional",
-] as const;
-
-function isNativeBinding(value: unknown): value is NativeBinding {
-	return hasFunctions(value, NATIVE_CALLS);
-}
-
-const attempt = loadNativeBinary(isNativeBinding, NATIVE_CALLS, {
-	packageName: ATLAS_PACKAGE_NAME,
-});
 
 export type AtlasDialect = "sqlite" | "postgres" | "mysql";
 
@@ -468,9 +433,7 @@ function liftRawWriteValues(spec: object, dialect: AtlasDialect): object {
 
 /** The binary, or the error that says why it is not there. */
 function nativeBinding(): NativeBinding {
-	if (attempt.loaded) return attempt.binary;
-	const fix = nativeRemedy("index", attempt.suffix, attempt.platformPackage);
-	throw new E_ATLAS_NAPI_NOT_FOUND([fix], { cause: attempt.cause });
+	return loadCompiler();
 }
 
 /**

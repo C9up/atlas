@@ -8,6 +8,8 @@
  * the table is restated here; it mirrors `packages/ream/src/env/nodeEnv.ts`.
  */
 
+import { environment } from "#platform";
+
 const DEV_ENVS = ["dev", "develop", "development"];
 const PROD_ENVS = ["prod", "production"];
 const TEST_ENVS = ["test", "testing"];
@@ -28,7 +30,7 @@ export function normalizeEnvironment(value: string | undefined): string {
  * at `development` does not switch it off.
  */
 export function isProductionEnvironment(
-	env: Readonly<Record<string, string | undefined>> = process.env,
+	env: Readonly<Record<string, string | undefined>> = environment(),
 ): boolean {
 	return (
 		normalizeEnvironment(env.REAM_ENV) === "production" ||
@@ -43,7 +45,7 @@ export function isProductionEnvironment(
  * `REAM_ENV` when set, else `NODE_ENV`.
  */
 export function currentEnvironment(
-	env: Readonly<Record<string, string | undefined>> = process.env,
+	env: Readonly<Record<string, string | undefined>> = environment(),
 ): string {
 	if (isProductionEnvironment(env)) return "production";
 	return normalizeEnvironment(env.REAM_ENV ?? env.NODE_ENV);
@@ -54,7 +56,7 @@ export function currentEnvironment(
  * `NODE_ENV`, through the same alias table (`dev`, `develop`).
  */
 export function isDevelopmentEnvironment(
-	env: Readonly<Record<string, string | undefined>> = process.env,
+	env: Readonly<Record<string, string | undefined>> = environment(),
 ): boolean {
 	return normalizeEnvironment(env.REAM_ENV ?? env.NODE_ENV) === "development";
 }

@@ -4,8 +4,7 @@
  * @implements MISS-1
  */
 
-import { randomBytes } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, randomHex } from "#platform";
 import type {
 	QueryMeta,
 	TransactionOptions,
@@ -188,7 +187,7 @@ export async function runManaged<T>(
 export async function openSavepoint(
 	parent: TransactionClient,
 ): Promise<TransactionClient> {
-	const name = `sp_${randomBytes(6).toString("hex")}`;
+	const name = `sp_${randomHex(6)}`;
 	await parent.execute(`SAVEPOINT ${name}`, []);
 	const commitHooks: AfterHook[] = [];
 	const rollbackHooks: AfterHook[] = [];

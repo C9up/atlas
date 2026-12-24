@@ -9,6 +9,7 @@
  * notifications sent in between are lost, which `onReconnect` reports.
  */
 
+import { warn } from "#platform";
 import {
 	E_ATLAS_LISTEN_CONNECTION,
 	E_ATLAS_LISTEN_EVENT,
@@ -93,7 +94,7 @@ function parseEvent(json: string): ListenEvent {
 
 function report(options: ListenOptions, error: Error): void {
 	if (options.onError) options.onError(error);
-	else process.emitWarning(error);
+	else warn(error);
 }
 
 function asError(error: unknown): Error {

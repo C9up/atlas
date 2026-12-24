@@ -86,6 +86,27 @@ const repo   = new BaseRepository(Order, db)
 const active = await repo.query().where('status', 'active').exec()
 ```
 
+## In an `@c9up/orbit` desktop app
+
+Atlas runs in the app itself, on a SQLite file in its data folder, with no Node. The app carries the same query compiler and a SQLite driver as native modules (`AtlasQuery`, `AtlasDb`); its bundler picks them through the `react-native` condition of atlas's `#…` imports.
+
+```ts
+import { BaseModel, Column, Entity, PrimaryKey } from '@c9up/atlas/orm'
+import { openDatabase } from '@c9up/atlas/orbit'
+import { BaseSchema } from '@c9up/atlas/schema'
+
+class CreateNotes extends BaseSchema {
+  up() { this.schema.createTable('notes', (t) => { t.increments('id'); t.string('text').notNullable() }) }
+  down() { this.schema.dropTable('notes') }
+}
+
+await openDatabase('app.db', { migrations: { '001_notes': CreateNotes } })
+```
+
+- Migrations are given by name, as an app has no folder of them. The database keeps the names of those it ran: never rename one. On Node, `new MigrationRunner(db, { migrations })` takes the same object.
+- Import from `orm`, `schema`, `orbit` and `services/db`. The package root also brings the commands and the provider, which need Node.
+- Atlas infers foreign keys from class names: a bundler that minifies has to keep them (esbuild's `keepNames`).
+
 ## Features
 
 - **Two styles** — Active Record (`BaseModel`) and Data Mapper (`BaseRepository`), same repository underneath

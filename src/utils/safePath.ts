@@ -9,9 +9,9 @@
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { Exception } from "@c9up/flare";
+import type { InvalidPathError } from "./safeName.js";
 
-/** Builds the error a refused name or path raises, from its message. */
-export type InvalidPathError = (message: string) => Exception;
+export { assertSafeName } from "./safeName.js";
 
 /** Non-throwing async `fs.existsSync` equivalent. Returns false on ENOENT, propagates other errors. */
 export async function pathExists(p: string): Promise<boolean> {
@@ -21,21 +21,6 @@ export async function pathExists(p: string): Promise<boolean> {
 	} catch (err) {
 		if (systemErrorCode(err) === "ENOENT") return false;
 		throw err;
-	}
-}
-
-/**
- * Throw if `name` contains characters that could escape a filename context
- * (path separators, quotes, backticks) or include a directory-walk sequence
- * (`..`). Does NOT check extension or existence — that's the caller's job.
- */
-export function assertSafeName(
-	name: string,
-	invalid: InvalidPathError,
-	kind: string,
-): void {
-	if (/[/\\'";`]/.test(name) || name.includes("..")) {
-		throw invalid(`Invalid ${kind} name: ${name}`);
 	}
 }
 
