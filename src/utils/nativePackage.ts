@@ -10,7 +10,11 @@
  */
 
 import { arch, platform } from "node:process";
-import { muslHint, supportedTargets } from "../vendor/nativeBinary.js";
+import {
+	muslHint,
+	outdatedNodeFix,
+	supportedTargets,
+} from "../vendor/nativeBinary.js";
 
 /** The npm name the platform packages derive from: `@c9up/atlas-<suffix>`. */
 export const ATLAS_PACKAGE_NAME = "@c9up/atlas";
@@ -40,6 +44,8 @@ export function nativeRemedy(
 	if (platformPackage === undefined) {
 		return `${stem}.${suffix}.node failed to load. Rebuild it: cd packages/atlas && pnpm build:napi`;
 	}
+	const outdatedNode = outdatedNodeFix();
+	if (outdatedNode !== undefined) return outdatedNode;
 	return (
 		`install ${platformPackage} at the exact version of ${ATLAS_PACKAGE_NAME}: it is the optional dependency that carries the ${suffix} binaries, ` +
 		"and an install that omits optional dependencies skips it. " +
