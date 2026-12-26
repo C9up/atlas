@@ -82,6 +82,8 @@ export class ForeignKeyBuilder {
 export class ColumnBuilder {
 	readonly #table: TableBuilder;
 	readonly #column: ColumnDefinition;
+	/** Lone undotted name given to `references()`: a column once `inTable()` follows. */
+	#bareReference: string | null = null;
 
 	constructor(table: TableBuilder, column: ColumnDefinition) {
 		this.#table = table;
@@ -132,6 +134,8 @@ export class ColumnBuilder {
 	 *   a migration copied from Lucid resolves the target the same way. A single
 	 *   argument without a dot is treated as the table name (column defaults to
 	 *   `id`), preserving the atlas one-arg behaviour.
+	 * - `references('id').inTable('users')` — Lucid/Knex form: followed by
+	 *   {@link inTable}, that single name is the column.
 	 */
 	references(tableOrPath: string, column?: string): this {
 		let table = tableOrPath;
@@ -143,7 +147,25 @@ export class ColumnBuilder {
 			table = tableOrPath.slice(0, dot);
 			col = tableOrPath.slice(dot + 1);
 		}
+		this.#bareReference =
+			dot === -1 && column === undefined ? tableOrPath : null;
 		this.#column.references = { table, column: col };
+		return this;
+	}
+
+	/**
+	 * Name the referenced table (Lucid/Knex `references('id').inTable('users')`).
+	 * Must follow {@link references}.
+	 */
+	inTable(table: string): this {
+		const reference = this.#column.references;
+		if (!reference) {
+			throw new Error(
+				`Column '${this.#column.name}': call references() before inTable()`,
+			);
+		}
+		reference.table = table;
+		if (this.#bareReference !== null) reference.column = this.#bareReference;
 		return this;
 	}
 

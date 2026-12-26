@@ -212,6 +212,32 @@ describe("atlas > SchemaBuilder > SQL generation", () => {
 		expect(sql).toContain('REFERENCES "orders"("id")');
 	});
 
+	it("supports Lucid's references(column).inTable(table)", () => {
+		const builder = new TableBuilder("posts");
+		builder
+			.uuid("author_id")
+			.references("uid")
+			.inTable("users")
+			.onDelete("CASCADE");
+		const sql = builder.toStatements(pg).join("\n");
+		expect(sql).toContain('REFERENCES "users"("uid") ON DELETE CASCADE');
+	});
+
+	it("inTable() replaces only the table once the column is explicit", () => {
+		const builder = new TableBuilder("posts");
+		builder.uuid("author_id").references("old", "uid").inTable("users");
+		builder.uuid("editor_id").references("old.uid").inTable("users");
+		const sql = builder.toStatements(pg).join("\n");
+		expect(sql.match(/REFERENCES "users"\("uid"\)/g)).toHaveLength(2);
+	});
+
+	it("refuses inTable() without references(), which would drop the key", () => {
+		const builder = new TableBuilder("posts");
+		expect(() => builder.uuid("author_id").inTable("users")).toThrow(
+			/references\(\) before inTable\(\)/,
+		);
+	});
+
 	it("dropTable is strict; dropTableIfExists adds IF EXISTS (Lucid)", () => {
 		const strict = new Schema(pg);
 		strict.dropTable("orders");
