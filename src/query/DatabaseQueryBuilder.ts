@@ -63,6 +63,7 @@ import {
 import { comparisonTail, negateOperator } from "./operators.js";
 import { RawSql, RefSql, type WhereOperator } from "./QueryBuilder.js";
 import { RawQueryBuilder } from "./RawQueryBuilder.js";
+import { compileSelect } from "./selectCache.js";
 
 /** The minimal execute/query surface a connection or transaction client offers. */
 export interface QueryExecutor {
@@ -2282,7 +2283,7 @@ export class DatabaseQueryBuilder<T = Record<string, unknown>> {
 	 * Public `toSQL()` normalizes this to Knex `?` for Lucid parity.
 	 */
 	#compiledNative(): { sql: string; params: unknown[] } {
-		const compiled = compileStatementNative(this.#selectSpec(), this.#dialect);
+		const compiled = compileSelect(this.#selectSpec(), this.#dialect);
 		const sql = this.#commentPrefix() + onlyStatement(compiled);
 		if (this.#debug) {
 			console.debug("[atlas:sql]", sql, compiled.params);

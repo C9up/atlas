@@ -107,6 +107,7 @@ import {
 } from "./query/native.js";
 import { comparisonTail, negateOperator } from "./query/operators.js";
 import { RawSql, RefSql } from "./query/QueryBuilder.js";
+import { compileSelect } from "./query/selectCache.js";
 
 /**
  * Comparison operators allowed in `whereExpr`'s raw 4-arg form (where
@@ -3722,7 +3723,7 @@ export class ModelQuery<T extends BaseEntity> {
 	 * and embeds inside parent queries. Public `toSQL()` normalizes to Knex `?`.
 	 */
 	#compiledNative(): { sql: string; params: unknown[] } {
-		const compiled = compileStatementNative(this.#buildSpec(), this.#dialect);
+		const compiled = compileSelect(this.#buildSpec(), this.#dialect);
 		const sql = this.#commentPrefix() + onlyStatement(compiled);
 		return { sql, params: compiled.params };
 	}

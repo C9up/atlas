@@ -110,6 +110,14 @@ export interface CompiledStatement {
  */
 const castRegistry = new Map<string, Record<string, string>>();
 
+/** Moves when a cast changes, not when a repository declares the same again. */
+let castVersion = 0;
+
+/** @internal For what is kept from a compile: a cast is part of the SQL. */
+export function castRegistryVersion(): number {
+	return castVersion;
+}
+
 /**
  * Drop every registered cast. Called by `AtlasProvider.shutdown()` so a re-boot
  * (tests, hot-reload) starts from a clean registry rather than accumulating casts
@@ -118,6 +126,7 @@ const castRegistry = new Map<string, Record<string, string>>();
  */
 export function clearCastRegistry(): void {
 	castRegistry.clear();
+	castVersion++;
 }
 
 /**
@@ -129,8 +138,12 @@ export function registerTableCasts(
 	table: string,
 	casts: Record<string, string>,
 ): void {
-	if (Object.keys(casts).length === 0) return;
+	const entries = Object.entries(casts);
+	if (entries.length === 0) return;
 	const existing = castRegistry.get(table);
+	if (existing && entries.every(([column, type]) => existing[column] === type))
+		return;
+	castVersion++;
 	castRegistry.set(table, existing ? { ...existing, ...casts } : { ...casts });
 }
 
@@ -145,6 +158,8 @@ export function registerColumnCast(
 	type: string,
 ): void {
 	const existing = castRegistry.get(table);
+	if (existing?.[column] === type) return;
+	castVersion++;
 	if (existing) existing[column] = type;
 	else castRegistry.set(table, { [column]: type });
 }
