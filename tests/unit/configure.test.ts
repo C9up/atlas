@@ -117,4 +117,20 @@ describe("atlas > configure", () => {
 		expect(state.files[0]?.content).toContain("seeders:");
 		expect(state.files[0]?.content).toContain("url:");
 	});
+
+	it("adds no DB_* variable when config/database.ts exists", async () => {
+		const { state, codemods } = createFakeCodemods();
+		await configure({
+			...codemods,
+			makeUsingStub: async () => ({
+				path: "config/database.ts",
+				contents: "",
+				status: "skipped",
+			}),
+		});
+
+		expect(state.providers).toEqual(["@c9up/atlas/provider"]);
+		expect(state.commands).toEqual(["@c9up/atlas/commands"]);
+		expect(state.envVars).toEqual({});
+	});
 });

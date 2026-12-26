@@ -14,7 +14,7 @@ interface Codemods {
 		stubPath: string,
 		state?: Record<string, string | number | boolean>,
 		options?: { force?: boolean },
-	): Promise<{ path: string; contents: string }>;
+	): Promise<{ path: string; contents: string; status?: string }>;
 }
 
 export async function configure(codemods: Codemods): Promise<void> {
@@ -24,6 +24,13 @@ export async function configure(codemods: Codemods): Promise<void> {
 	// command comes from here, configured by `config/database.ts`; none of them
 	// needs a line in the `ream` binary.
 	await codemods.registerCommand("@c9up/atlas/commands");
+	const config = await codemods.makeUsingStub(
+		stubsRoot,
+		"config/database.stub",
+	);
+	// These are the variables the generated config reads. One that was already
+	// there may use SQLite. A ream that gives no status is older than the field.
+	if (config.status === "skipped") return;
 	await codemods.addEnvVars({
 		DB_HOST: "localhost",
 		DB_PORT: "5432",
@@ -31,5 +38,4 @@ export async function configure(codemods: Codemods): Promise<void> {
 		DB_USER: "postgres",
 		DB_PASSWORD: "change-me",
 	});
-	await codemods.makeUsingStub(stubsRoot, "config/database.stub");
 }
