@@ -118,6 +118,19 @@ describe("atlas > @column.date() persists the date alone (Lucid parity)", () => 
 		expect(params.some((p) => String(p).includes("T"))).toBe(false);
 	});
 
+	it("keeps the day of the DateTime's own zone, not the UTC day", async () => {
+		// Midnight in Paris is still the day before in UTC, and a late evening in
+		// New York is already the day after.
+		const paris = DateTime.fromISO("2027-03-10T00:00:00", {
+			zone: "Europe/Paris",
+		});
+		const newYork = DateTime.fromISO("2027-03-10T22:00:00", {
+			zone: "America/New_York",
+		});
+		expect(await write({ day: paris })).toContain("2027-03-10");
+		expect(await write({ day: newYork })).toContain("2027-03-10");
+	});
+
 	it("refuses a raw JS Date rather than truncate it in an unknown zone", async () => {
 		await expect(
 			write({ day: new Date("2026-03-10T15:45:00Z") }),

@@ -36,6 +36,7 @@ import {
 	getPrimaryKeyGenerator,
 	getRelationMetadata,
 	hasSoftDeletes,
+	ownISODate,
 	type PrimaryKeyGenerator,
 	relationKeyColumn,
 	relationKeyProperty,
@@ -1629,6 +1630,10 @@ export class BaseRepository<T extends BaseEntity> {
 						help: 'Pass a chronos DateTime, or an explicit string ("2026-08-10T12:00:00Z" / "2026-08-10").',
 					},
 				);
+			}
+			if (dateColumn.dateOnly) {
+				const day = ownISODate(value);
+				if (day !== undefined) return day;
 			}
 			// Otherwise the Chronos adapter's prepare serialises a `DateTime` — via
 			// a STRUCTURAL check, so an instance from a duplicated `@c9up/chronos`

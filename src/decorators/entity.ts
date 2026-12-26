@@ -338,6 +338,20 @@ export function toISODateOnly(value: string): string {
 }
 
 /**
+ * The day a `DateTime` means, in its own zone, or `undefined` for any other
+ * value. Its ISO instant is in UTC, where midnight in Paris is the day before,
+ * so the day cannot be cut out of that string. The check is structural, so a
+ * `DateTime` from a duplicated `@c9up/chronos` copy is recognised too.
+ */
+export function ownISODate(value: unknown): string | undefined {
+	if (typeof value !== "object" || value === null) return undefined;
+	const toISODate: unknown = Reflect.get(value, "toISODate");
+	if (typeof toISODate !== "function") return undefined;
+	const day: unknown = toISODate.call(value);
+	return typeof day === "string" ? day : undefined;
+}
+
+/**
  * `@column.date()` — marks a property as a date-only column (YYYY-MM-DD).
  * The raw DB value is hydrated to a JS Date; nulls pass through.
  */

@@ -36,6 +36,7 @@ import {
 	getPrimaryKey,
 	getRelationMetadata,
 	hasSoftDeletes,
+	ownISODate,
 	type RelationMetadata,
 	relationKeyColumn,
 	relationKeyProperty,
@@ -265,6 +266,10 @@ function buildValuePreparer(entityClass: new () => BaseEntity): ValuePreparer {
 		if (p) return p(value, prop, undefined);
 		const dateCol = dateCols[prop];
 		if (dateCol && value != null) {
+			if (dateCol.dateOnly) {
+				const day = ownISODate(value);
+				if (day !== undefined) return day;
+			}
 			const iso =
 				value instanceof Date
 					? value.toISOString()
