@@ -2296,11 +2296,7 @@ export class BaseRepository<T extends BaseEntity> {
 	 * instance is idempotent.
 	 */
 	#attachRepoRef(entity: BaseEntity): void {
-		Object.defineProperty(entity, REPO_REF, {
-			value: this,
-			enumerable: false,
-			configurable: true,
-		});
+		entity[REPO_REF] = this;
 		// Adonis Lucid `$trx` propagation: an instance loaded or created THROUGH a
 		// transaction-bound repo binds to that transaction, so its own
 		// `save()`/`delete()` stay inside it (and reset when the trx settles, via

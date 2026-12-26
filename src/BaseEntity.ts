@@ -581,7 +581,17 @@ export class BaseEntity {
 	 *
 	 * @implements Story 32.6
 	 */
-	[REPO_REF]?: EntityRepoRef;
+	get [REPO_REF](): EntityRepoRef | undefined {
+		return this.#repoRef;
+	}
+
+	set [REPO_REF](repo: EntityRepoRef | undefined) {
+		this.#repoRef = repo;
+	}
+
+	// Private and set by assignment: redefining a hidden property on every row
+	// (`Object.defineProperty`) was a third of the cost of reading a list.
+	#repoRef: EntityRepoRef | undefined;
 
 	/**
 	 * Re-read this entity's row from the database and mutate THIS instance
