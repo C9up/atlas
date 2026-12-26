@@ -644,10 +644,7 @@ impl Database {
                 Ok(total)
             }
             Self::Sqlite(pool) => {
-                let mut tx = pool
-                    .begin()
-                    .await
-                    .map_err(|e| codes::driver_error("BEGIN failed", &e))?;
+                let mut tx = begin_sqlite(pool).await?;
                 let mut total: u64 = 0;
                 for (sql, params) in statements {
                     let mut q = sqlx::query(AssertSqlSafe(sql.as_str()));
@@ -819,11 +816,7 @@ impl Database {
                 }
                 Ok(tx)
             }
-            Self::Sqlite(p) => Ok(DbTransaction::Sqlite(
-                p.begin()
-                    .await
-                    .map_err(|e| codes::driver_error("BEGIN failed", &e))?,
-            )),
+            Self::Sqlite(p) => Ok(DbTransaction::Sqlite(begin_sqlite(p).await?)),
             Self::Postgres(p) => {
                 // `level` is one of the fixed keywords of `isolation_sql`.
                 let tx = match iso_sql {
@@ -856,6 +849,36 @@ impl Database {
             }
         }
     }
+}
+
+/// Open a SQLite transaction that holds the write lock from its start.
+///
+/// A plain `BEGIN` takes its snapshot at the first read and asks for the write
+/// lock at the first write. If another connection wrote in between, SQLite
+/// refuses that write at once: waiting cannot refresh a snapshot, so
+/// `busy_timeout` has no effect. `BEGIN IMMEDIATE` asks for the lock up front,
+/// where `busy_timeout` does make it wait its turn.
+///
+/// A connection that may only read (`query_only`) has no write lock to take and
+/// gets a plain `BEGIN`.
+async fn begin_sqlite(
+    pool: &SqlitePool,
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, String> {
+    let tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+        Err(e) if is_sqlite_readonly(&e) => pool.begin().await,
+        opened => opened,
+    };
+    tx.map_err(|e| codes::driver_error("BEGIN failed", &e))
+}
+
+/// Whether SQLite refused with `SQLITE_READONLY` (8) or one of its extended
+/// codes, which keep the primary code in their low byte.
+fn is_sqlite_readonly(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .and_then(|code| code.parse::<i32>().ok())
+        .is_some_and(|code| code & 0xff == 8)
 }
 
 /// Map Lucid's isolation-level names to validated SQL keywords. Returning a
