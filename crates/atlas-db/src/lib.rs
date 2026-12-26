@@ -119,6 +119,40 @@ pub struct ExecResult {
     pub last_insert_id: Option<i64>,
 }
 
+/// How long [`connect_timed_out`] waits for the server's answer, at most.
+const REFUSAL_PROBE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The error for a pool that could not open its first connections in time.
+///
+/// The pool retries what it deems a passing refusal (too many connections, a
+/// server still starting, a refused port) until its deadline, then says only
+/// that it timed out: the server's answer is lost. One connection opened
+/// outside the pool gets that answer back.
+async fn connect_timed_out<O>(options: &O, pool_min: u32, config: &DbConfig) -> String
+where
+    O: sqlx::ConnectOptions,
+    O::Connection: Sized,
+{
+    let waited = config.connect_timeout_ms.unwrap_or(30_000);
+    let probe = REFUSAL_PROBE.min(std::time::Duration::from_millis(waited));
+    let reason = match tokio::time::timeout(probe, options.connect()).await {
+        Ok(Err(error)) => format!("the last attempt failed with: {error}"),
+        Ok(Ok(connection)) => {
+            let _ = sqlx::Connection::close(connection).await;
+            "the server accepts connections now: it was still starting, or at its connection limit"
+                .to_string()
+        }
+        Err(_) => "the server did not answer".to_string(),
+    };
+    codes::coded(
+        codes::CONNECTION_FAILED,
+        format!(
+            "Database connection failed: the pool could not open its {pool_min} connection(s) \
+             within {waited}ms: {reason}"
+        ),
+    )
+}
+
 impl Database {
     /// Connect to a database. Auto-detects driver from URL scheme.
     /// Supports: `sqlite:`, `postgres://`, `mysql://`.
@@ -290,22 +324,8 @@ impl Database {
             }
             let pool = match builder.connect_with(options.clone()).await {
                 Ok(pool) => pool,
-                // The pool retries what it deems a passing refusal — too many
-                // connections (53300), a server still starting (57P03), a
-                // refused port — until its deadline, then says only that it
-                // timed out: the server's answer is lost. Said this way, a
-                // server or proxy at its connection limit no longer reads like
-                // a network fault.
                 Err(sqlx::Error::PoolTimedOut) => {
-                    return Err(format!(
-                        "{}: Database connection failed: pool timed out while waiting for an open \
-                         connection. The pool could not open its {pool_min} connection(s) within \
-                         {}ms: the server kept refusing them — at its connection limit \
-                         (PostgreSQL max_connections, a proxy's own limit) or still starting — \
-                         or did not answer.",
-                        codes::CONNECTION_FAILED,
-                        config.connect_timeout_ms.unwrap_or(30_000)
-                    ));
+                    return Err(connect_timed_out(options, pool_min, config).await);
                 }
                 Err(e) => return Err(codes::driver_error("Database connection failed", &e)),
             };
@@ -319,10 +339,14 @@ impl Database {
             if let Some(ms) = config.connect_timeout_ms {
                 builder = builder.acquire_timeout(std::time::Duration::from_millis(ms));
             }
-            let pool = builder
-                .connect_with(mysql_options(&config.url)?.0)
-                .await
-                .map_err(|e| codes::driver_error("Database connection failed", &e))?;
+            let options = mysql_options(&config.url)?.0;
+            let pool = match builder.connect_with(options.clone()).await {
+                Ok(pool) => pool,
+                Err(sqlx::Error::PoolTimedOut) => {
+                    return Err(connect_timed_out(&options, pool_min, config).await);
+                }
+                Err(e) => return Err(codes::driver_error("Database connection failed", &e)),
+            };
             return Ok(Self::MySql(pool));
         }
 
@@ -3031,6 +3055,48 @@ mod tests {
         );
 
         db.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_named_when_the_pool_gives_up() {
+        for scheme in ["postgres", "mysql"] {
+            let error = Database::connect(&DbConfig {
+                url: format!("{scheme}://u:secret@127.0.0.1:1/none"),
+                pool_min: Some(1),
+                pool_max: Some(2),
+                sqlite_pragmas: None,
+                connect_retries: None,
+                connect_backoff_ms: None,
+                connect_timeout_ms: Some(300),
+            })
+            .await
+            .err()
+            .unwrap();
+            assert!(error.starts_with("E_ATLAS_CONNECTION_FAILED: "), "{error}");
+            assert!(error.contains("os error"), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_query_that_waits_for_the_transactions_connection_says_so() {
+        let db = Database::connect(&DbConfig {
+            url: "sqlite::memory:".into(),
+            pool_min: Some(1),
+            pool_max: Some(1),
+            sqlite_pragmas: None,
+            connect_retries: None,
+            connect_backoff_ms: None,
+            connect_timeout_ms: Some(300),
+        })
+        .await
+        .unwrap();
+        let tx = db.begin(None).await.unwrap();
+        let error = db.query("SELECT 1", &[]).await.err().unwrap();
+        assert!(error.starts_with("E_ATLAS_CONNECTION_FAILED: "), "{error}");
+        assert!(error.contains("open transaction"), "{error}");
+        tx.rollback().await.unwrap();
+        db.query("SELECT 1", &[]).await.unwrap();
     }
 
     #[tokio::test]

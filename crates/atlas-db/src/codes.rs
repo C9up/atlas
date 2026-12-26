@@ -54,9 +54,16 @@ pub fn driver_error(context: &str, error: &sqlx::Error) -> String {
             Some(code) => format!("{QUERY_FAILED}: [{code}] {context}: {error}"),
             None => format!("{QUERY_FAILED}: {context}: {error}"),
         },
+        // Every connection stayed taken. A query sent beside an open transaction,
+        // rather than through it, waits this way for a connection that the
+        // transaction itself holds.
+        sqlx::Error::PoolTimedOut => format!(
+            "{CONNECTION_FAILED}: {context}: {error}: all the pool's connections are in use. An \
+             open transaction holds one until it ends: inside it, run the queries on the \
+             transaction, or raise the pool's maximum"
+        ),
         sqlx::Error::Io(_)
         | sqlx::Error::Tls(_)
-        | sqlx::Error::PoolTimedOut
         | sqlx::Error::PoolClosed
         | sqlx::Error::WorkerCrashed => format!("{CONNECTION_FAILED}: {context}: {error}"),
         sqlx::Error::Configuration(_) => {

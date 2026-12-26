@@ -168,6 +168,10 @@ export interface ConnectionConfig {
 	/**
 	 * Connection-pool sizing, Lucid-shaped — `pool: { min: 2, max: 10 }`. Takes
 	 * precedence over the flat `poolMin`/`poolMax` when both are set.
+	 *
+	 * An open transaction holds one connection until it ends. A query sent to
+	 * the database inside it, rather than to the transaction, takes another:
+	 * with `max: 1` there is none, and it fails once the wait is over.
 	 */
 	pool?: { min?: number; max?: number };
 	/**
