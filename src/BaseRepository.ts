@@ -28,10 +28,10 @@ import {
 	columnNameOf,
 	columnOfProperty,
 	type DateColumnConfig,
+	dateColumnsOf,
 	defaultRelationForeignKey,
 	ensureEntityMetadata,
 	getColumnMetadata,
-	getDateColumnConfig,
 	getPrimaryKey,
 	getPrimaryKeyGenerator,
 	getRelationMetadata,
@@ -301,7 +301,7 @@ export function computeCastTypes(
 	// above; without it sqlx's text bind hits `column is of type timestamp but
 	// expression is of type text`. An explicit recognized `col.type` already set
 	// in the loop above wins via `??=`.
-	for (const [prop, cfg] of Object.entries(getDateColumnConfig(entityClass))) {
+	for (const [prop, cfg] of Object.entries(dateColumnsOf(entityClass))) {
 		out[dbNameOf(prop)] ??= cfg.dateOnly ? "date" : "timestamp";
 	}
 	// A uuid-strategy primary key is generated app-side as a string.
@@ -338,7 +338,7 @@ export class BaseRepository<T extends BaseEntity> {
 	#columnByDbName: Map<string, string>; // resolved db column → property (for hydrate)
 	#resultKeyTargets = new Map<string, string | null>(); // result column name -> property (see #propertyOfResultKey)
 	#columnByAlias: Map<string, string>; // `columnsForSelect()` alias -> db column (for hydrate)
-	#dateColumns: Record<string, DateColumnConfig>;
+	#dateColumns: Readonly<Record<string, DateColumnConfig>>;
 	/**
 	 * Properties declared `@Column({ type: 'json' })` / `'jsonb'`.
 	 *
@@ -440,7 +440,7 @@ export class BaseRepository<T extends BaseEntity> {
 		this.#columns = columnsMeta.map((c) => c.propertyKey);
 		this.#columnSet = new Set(this.#columns);
 		this.#softDeletes = hasSoftDeletes(entityClass);
-		this.#dateColumns = getDateColumnConfig(entityClass);
+		this.#dateColumns = dateColumnsOf(entityClass);
 		this.#jsonColumns = new Set(
 			columnsMeta
 				.filter((col) => isJsonType(col.type))

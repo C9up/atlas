@@ -29,10 +29,10 @@ import {
 	columnAliasesToColumns,
 	columnNameOf,
 	columnOfProperty,
+	dateColumnsOf,
 	defaultRelationForeignKey,
 	ensureEntityMetadata,
 	getColumnMetadata,
-	getDateColumnConfig,
 	getPrimaryKey,
 	getRelationMetadata,
 	hasSoftDeletes,
@@ -258,7 +258,7 @@ function buildValuePreparer(entityClass: new () => BaseEntity): ValuePreparer {
 		if (col.prepare) prepares.set(col.propertyKey, col.prepare);
 		byDbName.set(columnNameOf(entityClass, col), col.propertyKey);
 	}
-	const dateCols = getDateColumnConfig(entityClass);
+	const dateCols = dateColumnsOf(entityClass);
 	return (key, value) => {
 		const prop = byDbName.get(key) ?? key;
 		const p = prepares.get(prop);

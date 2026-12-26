@@ -13,13 +13,16 @@
 
 import {
 	columnNameOf,
+	dateColumnsOf,
 	getColumnKeys,
 	getColumnMetadata,
-	getDateColumnConfig,
 	getPrimaryKey,
 	getRelationKeys,
 	getRelationMetadata,
+	perClass,
+	relationsByKey,
 	serializedNameOf,
+	serializedOwnerOf,
 } from "./decorators/entity.js";
 import {
 	addHook,
@@ -40,6 +43,10 @@ import {
 	COMPUTED_KEY,
 	type ColumnSerializeConfig,
 } from "./metadata-keys.js";
+import {
+	getNamingStrategy,
+	type NamingStrategy,
+} from "./naming/NamingStrategy.js";
 
 export interface DomainEvent {
 	name: string;
@@ -994,8 +1001,19 @@ export class BaseEntity {
 		const relKeys = getRelationKeys(ctor);
 		// Only DECLARED @column.date/dateTime columns get ISO'd — a business value
 		// object that happens to expose toISO() on a non-date column is left intact.
-		const dateCols = getDateColumnConfig(ctor);
+		const dateCols = dateColumnsOf(ctor);
 		const declared = getColumnKeys(ctor);
+		// The strategy is read once per declaring class, not once per column.
+		let owner: object | undefined;
+		let naming: NamingStrategy | undefined;
+		const serializedName = (property: string): string => {
+			const declaring = serializedOwnerOf(ctor, property);
+			if (naming === undefined || declaring !== owner) {
+				owner = declaring;
+				naming = getNamingStrategy(declaring);
+			}
+			return naming.serializedName(property);
+		};
 		const result: Record<string, unknown> = {};
 		for (const key of Object.keys(this)) {
 			if (INTERNAL_KEYS.has(key)) continue;
@@ -1005,8 +1023,7 @@ export class BaseEntity {
 			// An explicit `serializeAs` wins; a declared column otherwise takes
 			// the naming strategy's serialized name, as Lucid's does.
 			const outKey =
-				cfg?.serializeAs ??
-				(declared.has(key) ? serializedNameOf(ctor, key) : key);
+				cfg?.serializeAs ?? (declared.has(key) ? serializedName(key) : key);
 			const rawValue = this[key];
 			// A @column.dateTime value is a Chronos DateTime; serialize it to an ISO
 			// string (AdonisJS Lucid serializes date columns to ISO), unless an
@@ -1033,10 +1050,9 @@ export class BaseEntity {
 		cherryPick?: Record<string, CherryPick>,
 	): Record<string, unknown> {
 		const ctor = entityClassOf(this);
-		const relByKey = new Map(
-			getRelationMetadata(ctor).map((r) => [r.propertyKey, r]),
-		);
 		const result: Record<string, unknown> = {};
+		const relByKey = relationsByKey(ctor);
+		if (relByKey.size === 0) return result;
 		for (const key of Object.keys(this)) {
 			const rel = relByKey.get(key);
 			if (!rel) continue;
@@ -1192,43 +1208,41 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 // ─── Computed / serialize metadata accessors ────────────────────
 
-/** Collect the names of all `@computed` getters declared on the prototype chain. */
-function getComputedProperties(ctor: unknown): string[] {
+/** The names of all `@computed` getters declared on the prototype chain. */
+const getComputedProperties = perClass((ctor): readonly string[] => {
 	const names = new Set<string>();
-	let current: object | null =
-		typeof ctor === "object" || typeof ctor === "function" ? ctor : null;
+	let current: object | null = ctor;
 	while (current && current !== Function.prototype) {
-		const list: unknown = Reflect.getOwnMetadata?.(COMPUTED_KEY, current);
+		const list: unknown = Reflect.getOwnMetadata(COMPUTED_KEY, current);
 		if (isStringList(list)) for (const n of list) names.add(n);
 		current = Object.getPrototypeOf(current);
 	}
 	return [...names];
-}
+});
 
 /**
- * Collect the serialize config for every column declared on the prototype
- * chain. Applied from the root class down, so a subclass's options for a
- * column replace its parent's, as a Lucid subclass's column definition does;
- * merged from the subclass up, the parent's entry won and a column the
- * subclass hid was serialized anyway.
+ * The serialize config of every column declared on the prototype chain.
+ * Applied from the root class down, so a subclass's options for a column
+ * replace its parent's, as a Lucid subclass's column definition does; merged
+ * from the subclass up, the parent's entry won and a column the subclass hid
+ * was serialized anyway.
  */
-function getColumnSerializeConfig(
-	ctor: unknown,
-): Record<string, ColumnSerializeConfig> {
-	const chain: object[] = [];
-	let current: object | null =
-		typeof ctor === "object" || typeof ctor === "function" ? ctor : null;
-	while (current && current !== Function.prototype) {
-		chain.push(current);
-		current = Object.getPrototypeOf(current);
-	}
-	const config: Record<string, ColumnSerializeConfig> = {};
-	for (const level of chain.reverse()) {
-		const map: unknown = Reflect.getOwnMetadata?.(COLUMN_SERIALIZE_KEY, level);
-		if (isSerializeConfigMap(map)) Object.assign(config, map);
-	}
-	return config;
-}
+const getColumnSerializeConfig = perClass(
+	(ctor): Readonly<Record<string, ColumnSerializeConfig>> => {
+		const chain: object[] = [];
+		let current: object | null = ctor;
+		while (current && current !== Function.prototype) {
+			chain.push(current);
+			current = Object.getPrototypeOf(current);
+		}
+		const config: Record<string, ColumnSerializeConfig> = {};
+		for (const level of chain.reverse()) {
+			const map: unknown = Reflect.getOwnMetadata(COLUMN_SERIALIZE_KEY, level);
+			if (isSerializeConfigMap(map)) Object.assign(config, map);
+		}
+		return config;
+	},
+);
 
 // `equalsDeep` was intentionally removed with the move to reference-based
 // dirty tracking (Story 32.2 perf revision). The single comparison path is

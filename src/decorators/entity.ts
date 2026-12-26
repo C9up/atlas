@@ -721,6 +721,23 @@ function defineMetadata(key: symbol, value: unknown, target: object): void {
 	Reflect.defineMetadata(key, value, target);
 }
 
+/**
+ * `compute`, run once per class and again only after a decorator has written
+ * metadata. The value is shared between callers: not to be edited.
+ */
+export function perClass<T>(
+	compute: (target: Constructor) => T,
+): (target: Constructor) => T {
+	const reads = new WeakMap<Constructor, { epoch: number; value: T }>();
+	return (target) => {
+		const hit = reads.get(target);
+		if (hit !== undefined && hit.epoch === metadataEpoch) return hit.value;
+		const value = compute(target);
+		reads.set(target, { epoch: metadataEpoch, value });
+		return value;
+	};
+}
+
 /** The merged metadata of one key per class, valid for the epoch it was read at. */
 class MergedMetadata<T extends { propertyKey: string }> {
 	readonly #key: symbol;
@@ -825,14 +842,36 @@ export function serializedNameOf(
 	target: Constructor,
 	property: string,
 ): string {
-	return getNamingStrategy(
-		declaringClassOf(
+	return getNamingStrategy(serializedOwnerOf(target, property)).serializedName(
+		property,
+	);
+}
+
+/**
+ * The class whose naming strategy gives `property` its serialized name: the
+ * one that declares it as a column or a computed getter. Kept per class; the
+ * strategy is not, since it can be assigned at any moment without a decorator
+ * to tell.
+ */
+export function serializedOwnerOf(
+	target: Constructor,
+	property: string,
+): object {
+	const owners = serializedOwners(target);
+	let owner = owners.get(property);
+	if (owner === undefined) {
+		owner = declaringClassOf(
 			target,
 			property,
 			(level, p) => declaresColumn(level, p) || declaresComputed(level, p),
-		),
-	).serializedName(property);
+		);
+		owners.set(property, owner);
+	}
+	return owner;
 }
+
+/** The declaring class of each property {@link serializedOwnerOf} was asked for. */
+const serializedOwners = perClass(() => new Map<string, object>());
 
 /**
  * The DB column of a property of `target`: its declared column when there is
@@ -963,35 +1002,33 @@ export function getRelationMetadata(target: Constructor): RelationMetadata[] {
 	return mergedRelations.read(target);
 }
 
-type KeyReads = WeakMap<object, { epoch: number; keys: ReadonlySet<string> }>;
-
-function keysOf(
-	reads: KeyReads,
-	target: object,
-	entries: () => { propertyKey: string }[],
-): ReadonlySet<string> {
-	const hit = reads.get(target);
-	if (hit !== undefined && hit.epoch === metadataEpoch) return hit.keys;
-	const keys = new Set(entries().map((entry) => entry.propertyKey));
-	reads.set(target, { epoch: metadataEpoch, keys });
-	return keys;
-}
-
-const relationKeyReads: KeyReads = new WeakMap();
-const columnKeyReads: KeyReads = new WeakMap();
-
 /**
  * The property names of a class's relations, for code that must tell a
  * relation from a column on every row. Shared: not to be edited.
  */
-export function getRelationKeys(target: Constructor): ReadonlySet<string> {
-	return keysOf(relationKeyReads, target, () => getRelationMetadata(target));
-}
+export const getRelationKeys: (target: Constructor) => ReadonlySet<string> =
+	perClass(
+		(target) => new Set(getRelationMetadata(target).map((r) => r.propertyKey)),
+	);
 
 /** The property names of a class's declared columns. Shared: not to be edited. */
-export function getColumnKeys(target: Constructor): ReadonlySet<string> {
-	return keysOf(columnKeyReads, target, () => getColumnMetadata(target));
-}
+export const getColumnKeys: (target: Constructor) => ReadonlySet<string> =
+	perClass(
+		(target) => new Set(getColumnMetadata(target).map((c) => c.propertyKey)),
+	);
+
+/** {@link getDateColumnConfig}, kept per class. Shared: not to be edited. */
+export const dateColumnsOf: (
+	target: Constructor,
+) => Readonly<Record<string, DateColumnConfig>> = perClass(getDateColumnConfig);
+
+/** A class's relations by property name. Shared: not to be edited. */
+export const relationsByKey: (
+	target: Constructor,
+) => ReadonlyMap<string, RelationMetadata> = perClass(
+	(target) =>
+		new Map(getRelationMetadata(target).map((r) => [r.propertyKey, r])),
+);
 
 // ─── Soft Deletes ────────────────────────────────────────────
 
