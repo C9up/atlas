@@ -63,15 +63,10 @@ export type TextVariant = "text" | "mediumtext" | "longtext";
  * (Lucid parity). Validated case-insensitively by the Rust compiler.
  */
 export type ReferentialAction =
-	| ReferentialActionName
-	| Uppercase<ReferentialActionName>;
+	ReferentialActionName | Uppercase<ReferentialActionName>;
 
 type ReferentialActionName =
-	| "cascade"
-	| "restrict"
-	| "set null"
-	| "set default"
-	| "no action";
+	"cascade" | "restrict" | "set null" | "set default" | "no action";
 
 export interface ColumnDefinition {
 	name: string;
