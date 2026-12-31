@@ -340,11 +340,13 @@ describePg("atlas > outbox (real Postgres)", () => {
 			await guard.commit("audit", "old");
 			await guard.claim("audit", "dead-lease", 1);
 			await guard.claim("audit", "live-lease", 60_000);
-			await sleep(30);
+			// The retention leaves "fresh" half a second to be pruned in: with a
+			// few milliseconds, a busy machine let it expire too.
+			await sleep(600);
 			await guard.claim("audit", "fresh", 60_000);
 			await guard.commit("audit", "fresh");
 
-			expect(await guard.prune(15)).toBe(2);
+			expect(await guard.prune(500)).toBe(2);
 			expect(await guard.claim("audit", "old", 60_000)).toBe("claimed");
 			expect(await guard.claim("audit", "fresh", 60_000)).toBe("done");
 			expect(await guard.claim("audit", "live-lease", 60_000)).toBe("busy");
