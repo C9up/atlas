@@ -484,7 +484,11 @@ export class BaseEntity {
 	 */
 	markAsPersisted(): void {
 		const snapshot: Record<string, unknown> = {};
-		for (const key of this.#attributeKeys()) {
+		// Not through `#attributeKeys()`: this runs for every row read, and the
+		// list it builds would be thrown away.
+		const relationKeys = this.#relationKeys();
+		for (const key of Object.keys(this)) {
+			if (INTERNAL_KEYS.has(key) || relationKeys.has(key)) continue;
 			snapshot[key] = this[key];
 		}
 		this.$original = snapshot;
@@ -515,11 +519,15 @@ export class BaseEntity {
 	 * wrote the relation into the UPDATE as if it were a column.
 	 */
 	#attributeKeys(): string[] {
-		const ctor = this.constructor;
-		const relationKeys = isEntityClass(ctor) ? getRelationKeys(ctor) : NO_KEYS;
+		const relationKeys = this.#relationKeys();
 		return Object.keys(this).filter(
 			(key) => !INTERNAL_KEYS.has(key) && !relationKeys.has(key),
 		);
+	}
+
+	#relationKeys(): ReadonlySet<string> {
+		const ctor = this.constructor;
+		return isEntityClass(ctor) ? getRelationKeys(ctor) : NO_KEYS;
 	}
 
 	/**
