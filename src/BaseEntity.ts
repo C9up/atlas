@@ -959,11 +959,20 @@ export class BaseEntity {
 	 * @implements Story 32.4
 	 */
 	toJSON(): Record<string, unknown> {
-		return this.#withExtras({
-			...this.serializeAttributes(),
-			...this.serializeRelations(),
-			...this.serializeComputed(),
-		});
+		// The built-in serializers return an object made for this call, so it can
+		// be completed in place; an override may return one it keeps.
+		const attributes = this.serializeAttributes();
+		const result =
+			this.serializeAttributes === BaseEntity.prototype.serializeAttributes
+				? attributes
+				: { ...attributes };
+		return this.#withExtras(
+			Object.assign(
+				result,
+				this.serializeRelations(),
+				this.serializeComputed(),
+			),
+		);
 	}
 
 	/** Add the opted-in `$extras` to a serialized object (see {@link toJSON}). */
@@ -997,41 +1006,41 @@ export class BaseEntity {
 	 */
 	protected serializeAttributes(): Record<string, unknown> {
 		const ctor = entityClassOf(this);
-		const serializeConfig = getColumnSerializeConfig(ctor);
-		const relKeys = getRelationKeys(ctor);
-		// Only DECLARED @column.date/dateTime columns get ISO'd — a business value
-		// object that happens to expose toISO() on a non-date column is left intact.
-		const dateCols = dateColumnsOf(ctor);
-		const declared = getColumnKeys(ctor);
+		const plan = attributePlanOf(ctor);
 		// The strategy is read once per declaring class, not once per column.
 		let owner: object | undefined;
 		let naming: NamingStrategy | undefined;
-		const serializedName = (property: string): string => {
-			const declaring = serializedOwnerOf(ctor, property);
-			if (naming === undefined || declaring !== owner) {
-				owner = declaring;
-				naming = getNamingStrategy(declaring);
-			}
-			return naming.serializedName(property);
-		};
 		const result: Record<string, unknown> = {};
 		for (const key of Object.keys(this)) {
-			if (INTERNAL_KEYS.has(key)) continue;
-			if (relKeys.has(key)) continue; // handled by serializeRelations
-			const cfg = serializeConfig[key];
-			if (cfg?.serializeAs === null) continue; // explicit hide
-			// An explicit `serializeAs` wins; a declared column otherwise takes
-			// the naming strategy's serialized name, as Lucid's does.
-			const outKey =
-				cfg?.serializeAs ?? (declared.has(key) ? serializedName(key) : key);
+			const known = plan.get(key);
+			if (known === undefined) {
+				// Neither a column nor a relation: serialized as it is.
+				result[key] = this[key];
+				continue;
+			}
+			if (known.skipped) continue;
+			let outKey = known.serializeAs;
+			if (outKey === undefined) {
+				if (naming === undefined || known.owner !== owner) {
+					owner = known.owner;
+					naming = getNamingStrategy(owner);
+				}
+				if (known.namedBy !== naming) {
+					known.name = naming.serializedName(key);
+					known.namedBy = naming;
+				}
+				outKey = known.name;
+			}
 			const rawValue = this[key];
 			// A @column.dateTime value is a Chronos DateTime; serialize it to an ISO
 			// string (AdonisJS Lucid serializes date columns to ISO), unless an
-			// explicit @Column({ serialize }) override takes over.
-			result[outKey] = cfg?.serialize
+			// explicit @Column({ serialize }) override takes over. Only DECLARED date
+			// columns are: a business value object that happens to expose toISO() on
+			// another column is left intact.
+			result[outKey] = known.config?.serialize
 				? // Adonis Lucid signature: (value, attribute, model).
-					cfg.serialize(rawValue, key, this)
-				: dateCols[key] && hasToISO(rawValue)
+					known.config.serialize(rawValue, key, this)
+				: known.isDate && hasToISO(rawValue)
 					? rawValue.toISO()
 					: rawValue;
 		}
@@ -1243,6 +1252,59 @@ const getColumnSerializeConfig = perClass(
 		return config;
 	},
 );
+
+/** How `serializeAttributes` writes one of a class's known keys. */
+interface AttributePlan {
+	/** Bookkeeping, a relation, or a column hidden by `serializeAs: null`. */
+	readonly skipped: boolean;
+	/** The explicit `serializeAs`; without one the naming strategy names the key. */
+	readonly serializeAs: string | undefined;
+	readonly config: ColumnSerializeConfig | undefined;
+	readonly isDate: boolean;
+	/** The class whose naming strategy applies. */
+	readonly owner: object;
+	/**
+	 * The last serialized name and the strategy that gave it. The strategy can
+	 * be assigned at any moment, so the name is only good for that one.
+	 */
+	name: string;
+	namedBy: NamingStrategy | undefined;
+}
+
+/**
+ * The plan of every key a class declares, so a row costs one lookup per
+ * property. A property the class does not declare has none.
+ */
+const attributePlanOf = perClass((ctor): ReadonlyMap<string, AttributePlan> => {
+	const configs = getColumnSerializeConfig(ctor);
+	const dates = dateColumnsOf(ctor);
+	const relations = getRelationKeys(ctor);
+	const declared = getColumnKeys(ctor);
+	const plan = new Map<string, AttributePlan>();
+	for (const key of new Set([
+		...INTERNAL_KEYS,
+		...relations,
+		...declared,
+		...Object.keys(configs),
+		...Object.keys(dates),
+	])) {
+		const config = configs[key];
+		plan.set(key, {
+			skipped:
+				INTERNAL_KEYS.has(key) ||
+				relations.has(key) ||
+				config?.serializeAs === null,
+			// A key with options but no column keeps its own name.
+			serializeAs: config?.serializeAs ?? (declared.has(key) ? undefined : key),
+			config,
+			isDate: Object.hasOwn(dates, key),
+			owner: serializedOwnerOf(ctor, key),
+			name: key,
+			namedBy: undefined,
+		});
+	}
+	return plan;
+});
 
 // `equalsDeep` was intentionally removed with the move to reference-based
 // dirty tracking (Story 32.2 perf revision). The single comparison path is

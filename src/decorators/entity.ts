@@ -721,6 +721,11 @@ function defineMetadata(key: symbol, value: unknown, target: object): void {
 	Reflect.defineMetadata(key, value, target);
 }
 
+/** @internal Moves with every decorator's write, for what is kept per class elsewhere. */
+export function metadataVersion(): number {
+	return metadataEpoch;
+}
+
 /**
  * `compute`, run once per class and again only after a decorator has written
  * metadata. The value is shared between callers: not to be edited.

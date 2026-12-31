@@ -24,18 +24,15 @@ import type {
 import { entityClassFrom, REPO_REF } from "./BaseEntity.js";
 import {
 	belongsToOwnerKey,
-	columnAliasesToColumns,
 	columnNameOf,
 	columnOfProperty,
 	type DateColumnConfig,
-	dateColumnsOf,
 	defaultRelationForeignKey,
 	ensureEntityMetadata,
 	getColumnMetadata,
 	getPrimaryKey,
 	getPrimaryKeyGenerator,
 	getRelationMetadata,
-	hasSoftDeletes,
 	ownISODate,
 	type PrimaryKeyGenerator,
 	relationKeyColumn,
@@ -78,10 +75,13 @@ import {
 	CounterChange,
 	compileStatementNative,
 	getAtlasDialect,
-	registerColumnCast,
-	registerTableCasts,
 } from "./query/native.js";
 import { RawSql, RefSql } from "./query/QueryBuilder.js";
+import {
+	type ColumnAdapter,
+	computeCastTypes,
+	repositoryShapeOf,
+} from "./repositoryShape.js";
 import { type TransactionClient, transaction } from "./Transaction.js";
 import { snakeToCamel } from "./utils/casing.js";
 import { isTransactionClient } from "./utils/transactionBrand.js";
@@ -215,39 +215,8 @@ export interface DatabaseConnection {
 
 // ─── Repository ─────────────────────────────────────────────
 
-/** Logical column types Postgres won't coerce from a text-bound param. */
 /** Result column names a repository keeps the resolved property of. */
 const RESULT_KEY_CACHE_MAX = 256;
-
-const POSTGRES_CAST_TYPES = new Set([
-	"timestamp",
-	"timestamptz",
-	"datetime",
-	"date",
-	"time",
-	"uuid",
-	"json",
-	"jsonb",
-	"numeric",
-	"decimal",
-	// Nullable integer columns (opt-in via `@Column({ type: 'integer' })`): a JS
-	// number binds as a real int, but a JS `null` binds as text, which Postgres
-	// won't coerce to int on assignment. Untyped `@Column()` int columns never
-	// reach here, so their plain-number bind is untouched.
-	"integer",
-	"int",
-	"bigint",
-	"smallint",
-	// Nullable boolean / float columns hit the same text-bound-NULL issue.
-	"boolean",
-	"bool",
-	"real",
-	"float4",
-	"double precision",
-	"double",
-	"float8",
-	"float",
-]);
 
 /**
  * Parse a JSON column's text, or hand back the text unchanged.
@@ -266,52 +235,6 @@ function parseJsonColumn(text: string): unknown {
 	}
 }
 
-/** Whether a declared `@Column({ type })` is a JSON column. */
-function isJsonType(type: string | undefined): boolean {
-	if (type === undefined) return false;
-	const normalized = type.trim().toLowerCase();
-	return normalized === "json" || normalized === "jsonb";
-}
-
-/**
- * Snake column → logical type for params needing a Postgres `$N::<type>` cast.
- * sqlx binds JS strings as `text`; Postgres won't implicitly coerce that to
- * timestamp/uuid/date. The Rust compiler applies these on Postgres only.
- */
-export function computeCastTypes(
-	entityClass: Parameters<typeof getColumnMetadata>[0],
-): Record<string, string> {
-	const out: Record<string, string> = {};
-	// Resolve each property to its real DB column (`@Column({ columnName })`,
-	// else the naming strategy): the cast MUST key off the column name that
-	// actually appears in the SQL.
-	const dbNameOf = (prop: string): string =>
-		columnOfProperty(entityClass, prop);
-	for (const col of getColumnMetadata(entityClass)) {
-		const t = col.type?.toLowerCase();
-		if (t && POSTGRES_CAST_TYPES.has(t)) {
-			out[columnNameOf(entityClass, col)] = t;
-		}
-	}
-	// `@column.date()` / `@column.dateTime()` columns are tracked in a SEPARATE
-	// metadata map (DATE_COLUMNS_KEY) and routinely declared with no explicit
-	// `type` — e.g. `@column.dateTime() declare emailVerifiedAt: Date | null`.
-	// Their values bind as ISO strings (text), so Postgres needs an explicit
-	// `::date` / `::timestamp` cast exactly like the `col.type`-flagged columns
-	// above; without it sqlx's text bind hits `column is of type timestamp but
-	// expression is of type text`. An explicit recognized `col.type` already set
-	// in the loop above wins via `??=`.
-	for (const [prop, cfg] of Object.entries(dateColumnsOf(entityClass))) {
-		out[dbNameOf(prop)] ??= cfg.dateOnly ? "date" : "timestamp";
-	}
-	// A uuid-strategy primary key is generated app-side as a string.
-	if (getPrimaryKeyGenerator(entityClass) === "uuid") {
-		const pk = getPrimaryKey(entityClass) ?? "id";
-		out[dbNameOf(pk)] ??= "uuid";
-	}
-	return out;
-}
-
 /** A model instance that can bind to a transaction (BaseModel `useTransaction`). */
 interface TransactionBindable {
 	useTransaction(trx: DatabaseConnection): unknown;
@@ -324,20 +247,22 @@ function isTransactionBindable(entity: object): entity is TransactionBindable {
 	);
 }
 
+export { computeCastTypes };
+
 export class BaseRepository<T extends BaseEntity> {
 	#entityClass: EntityConstructor<T>;
 	#tableName: string;
 	#primaryKey: string;
-	#columns: string[];
+	#columns: readonly string[];
 	/** {@link #columns} as a set: the properties an UPDATE may write. */
-	#columnSet: Set<string>;
+	#columnSet: ReadonlySet<string>;
 	#db: DatabaseConnection;
 	#softDeletes: boolean;
-	#validColumns: Set<string>;
-	#columnMap: Map<string, string>; // property/db name → resolved db column (cached)
-	#columnByDbName: Map<string, string>; // resolved db column → property (for hydrate)
-	#resultKeyTargets = new Map<string, string | null>(); // result column name -> property (see #propertyOfResultKey)
-	#columnByAlias: Map<string, string>; // `columnsForSelect()` alias -> db column (for hydrate)
+	#validColumns: ReadonlySet<string>;
+	#columnMap: ReadonlyMap<string, string>; // property/db name → resolved db column (cached)
+	#columnByDbName: ReadonlyMap<string, string>; // resolved db column → property (for hydrate)
+	#resultKeyTargets: Map<string, string | null>; // result column name -> property (see #propertyOfResultKey), shared by the class's repositories
+	#columnByAlias: ReadonlyMap<string, string>; // `columnsForSelect()` alias -> db column (for hydrate)
 	#dateColumns: Readonly<Record<string, DateColumnConfig>>;
 	/**
 	 * Properties declared `@Column({ type: 'json' })` / `'jsonb'`.
@@ -346,27 +271,21 @@ export class BaseRepository<T extends BaseEntity> {
 	 * parsed on the way back, without the application writing a `prepare` /
 	 * `consume` pair for a conversion the declared type already states.
 	 */
-	#jsonColumns: Set<string>;
+	#jsonColumns: ReadonlySet<string>;
 	/** Snake column → logical type for params needing a Postgres `::cast`. */
-	#castTypes: Record<string, string>;
+	#castTypes: Readonly<Record<string, string>>;
 	/**
 	 * Per-property `prepare` (model → DB) callbacks lifted directly from
 	 * `@Column({ prepare })` metadata. Keyed by camelCase `propertyKey`.
 	 * Mirror of Adonis Lucid's `@column.prepare`. Story 35.10.
 	 */
-	#columnPrepares: Map<
-		string,
-		(value: unknown, attribute?: string, model?: unknown) => unknown
-	>;
+	#columnPrepares: ReadonlyMap<string, ColumnAdapter>;
 	/**
 	 * Per-property `consume` (DB → model) callbacks lifted directly from
 	 * `@Column({ consume })` metadata. Keyed by camelCase `propertyKey`.
 	 * Mirror of Adonis Lucid's `@column.consume`. Story 35.10.
 	 */
-	#columnConsumes: Map<
-		string,
-		(value: unknown, attribute?: string, model?: unknown) => unknown
-	>;
+	#columnConsumes: ReadonlyMap<string, ColumnAdapter>;
 	/**
 	 * SQL dialect used by this repository. Resolved at construction time from
 	 * the connection (if it exposes a `dialect` property) or from the explicit
@@ -429,123 +348,22 @@ export class BaseRepository<T extends BaseEntity> {
 		// Dialect resolution order: explicit option > connection.dialect > process default.
 		this.#dialect = options?.dialect ?? db.dialect ?? getAtlasDialect();
 
-		// Infer the table name (naming strategy / `static table`) when @Entity is
-		// absent — AdonisJS Lucid parity, shared with BaseModel via one helper so
-		// the Data-Mapper and Active-Record paths agree on the convention.
-		const meta = ensureEntityMetadata(entityClass);
-
-		this.#tableName = meta.tableName;
-		this.#primaryKey = getPrimaryKey(entityClass) ?? "id";
-		const columnsMeta = getColumnMetadata(entityClass);
-		this.#columns = columnsMeta.map((c) => c.propertyKey);
-		this.#columnSet = new Set(this.#columns);
-		this.#softDeletes = hasSoftDeletes(entityClass);
-		this.#dateColumns = dateColumnsOf(entityClass);
-		this.#jsonColumns = new Set(
-			columnsMeta
-				.filter((col) => isJsonType(col.type))
-				.map((col) => col.propertyKey),
-		);
-
-		// Lift per-column `prepare` / `consume` callbacks directly from metadata.
-		// No global registry, no late-registration concern: callbacks are baked
-		// into the entity definition. Mirrors Adonis Lucid's `@column.prepare` /
-		// `@column.consume` pattern.
-		this.#columnPrepares = new Map<
-			string,
-			(value: unknown, attribute?: string, model?: unknown) => unknown
-		>();
-		this.#columnConsumes = new Map<
-			string,
-			(value: unknown, attribute?: string, model?: unknown) => unknown
-		>();
-		for (const col of columnsMeta) {
-			if (col.prepare) this.#columnPrepares.set(col.propertyKey, col.prepare);
-			if (col.consume) this.#columnConsumes.set(col.propertyKey, col.consume);
-		}
-
-		// Pre-compute column mappings for validation + hydration.
-		// Snapshot is frozen at construction — `@Column` decorators that run
-		// AFTER the repository instance is created (e.g. lazy/dynamic
-		// definitions) are invisible to the validator and will be rejected
-		// by `#resolveColumn`. Decorators must run at class-body evaluation
-		// time, before any repository for that entity is instantiated.
-		this.#validColumns = new Set<string>();
-		this.#columnMap = new Map<string, string>();
-		this.#columnByDbName = new Map<string, string>();
-		for (const col of columnsMeta) {
-			const prop = col.propertyKey;
-			// Explicit `@Column({ columnName })`, else the naming strategy.
-			const db = columnNameOf(entityClass, col);
-			this.#validColumns.add(prop);
-			this.#validColumns.add(db);
-			this.#columnMap.set(prop, db);
-			this.#columnMap.set(db, db);
-			// Reverse map for hydration — a DB row keyed by the real column name maps
-			// back to the TS property (covers explicit overrides AND the default,
-			// where `snakeToCamel(db)` would otherwise mis-resolve an override).
-			this.#columnByDbName.set(db, prop);
-		}
-		this.#columnByAlias = columnAliasesToColumns(entityClass);
-		// PK is registered as a column too (via @PrimaryKey → Column), so the loop
-		// above already mapped it, honouring any columnName. Fall back for the rare
-		// PK declared outside the column metadata.
-		this.#validColumns.add(this.#primaryKey);
-		if (!this.#columnMap.has(this.#primaryKey)) {
-			const pkDb = this.#conventionColumn(this.#primaryKey);
-			this.#validColumns.add(pkDb);
-			this.#columnMap.set(this.#primaryKey, pkDb);
-			this.#columnMap.set(pkDb, pkDb);
-			this.#columnByDbName.set(pkDb, this.#primaryKey);
-		}
-
-		// Postgres cast hints: sqlx binds JS strings as `text`, which Postgres
-		// won't coerce to timestamp/uuid/date. See `computeCastTypes`.
-		this.#castTypes = computeCastTypes(entityClass);
-		// Publish this table's casts to the compile-time registry so EVERY
-		// statement on this table — including the fluent `ModelQuery` and relation
-		// loaders, which never receive `#castTypes` directly — gets `$N::uuid`
-		// casts on its params. Without this, `repo.query().where('id', uuid)` and
-		// relation WHEREs fail on Postgres with `operator does not exist: uuid = text`.
-		registerTableCasts(this.#tableName, this.#castTypes);
-		// Publish relation FK column casts to the (merging) registry so eager AND
-		// lazy relation WHEREs on a uuid FK get `::uuid` even when the FK column
-		// wasn't explicitly `@Column({ type })`-typed. A FK references a typed PK
-		// whose logical type we know. (m2m FKs live on the pivot table — handled
-		// separately via `pivotKeyCasts`.)
-		for (const rel of getRelationMetadata(entityClass)) {
-			if (rel.type === "manyToMany") continue;
-			const related = rel.target();
-			if (rel.type === "belongsTo") {
-				// FK lives on THIS table, references the related (owner) PK.
-				const fk = relationKeyColumn(
-					entityClass,
-					rel.foreignKey ?? defaultRelationForeignKey(rel.type, related),
-				);
-				const ownerDb = relationKeyColumn(
-					related,
-					belongsToOwnerKey(rel, related),
-				);
-				const cast = computeCastTypes(related)[ownerDb];
-				if (cast) registerColumnCast(this.#tableName, fk, cast);
-			} else {
-				// hasOne / hasMany: FK lives on the RELATED table, references THIS PK.
-				const fk = relationKeyColumn(
-					related,
-					rel.foreignKey ?? defaultRelationForeignKey(rel.type, entityClass),
-				);
-				const localKey = rel.localKey ?? this.#primaryKey;
-				const cast = this.#castTypes[this.#dbColumn(localKey)];
-				// Boot the related model on demand (Lucid lazy-boot): a related model
-				// with only `static table` (no @Entity yet) would otherwise miss its FK
-				// cast → a uuid FK relation query compiles without `::uuid` and breaks on
-				// Postgres. Mirrors relatedProxy / the preload paths.
-				const relatedMeta = ensureEntityMetadata(related);
-				if (cast) {
-					registerColumnCast(relatedMeta.tableName, fk, cast);
-				}
-			}
-		}
+		const shape = repositoryShapeOf(entityClass);
+		this.#tableName = shape.tableName;
+		this.#primaryKey = shape.primaryKey;
+		this.#columns = shape.columns;
+		this.#columnSet = shape.columnSet;
+		this.#softDeletes = shape.softDeletes;
+		this.#dateColumns = shape.dateColumns;
+		this.#jsonColumns = shape.jsonColumns;
+		this.#columnPrepares = shape.columnPrepares;
+		this.#columnConsumes = shape.columnConsumes;
+		this.#validColumns = shape.validColumns;
+		this.#columnMap = shape.columnMap;
+		this.#columnByDbName = shape.columnByDbName;
+		this.#columnByAlias = shape.columnByAlias;
+		this.#castTypes = shape.castTypes;
+		this.#resultKeyTargets = shape.resultKeyTargets;
 	}
 
 	// ─── Column validation ────────────────────────────────────
@@ -2254,8 +2072,8 @@ export class BaseRepository<T extends BaseEntity> {
 	 * `columnsForSelect()` alias stands for its column; Lucid tries it before the
 	 * column name too.
 	 *
-	 * The answer depends on the name alone (the maps are built once, in the
-	 * constructor), so it is kept per name: every row of a result set repeats the
+	 * The answer depends on the name alone (the maps are the class's, see
+	 * {@link repositoryShapeOf}), so it is kept per name: every row of a result set repeats the
 	 * same few names. The names come from the SQL the application wrote, never
 	 * from a value, and the table stops growing at {@link RESULT_KEY_CACHE_MAX}.
 	 */
