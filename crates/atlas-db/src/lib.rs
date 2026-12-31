@@ -26,12 +26,12 @@ use serde::{Deserialize, Serialize};
 // `AssertSqlSafe` to quiet the compiler; the guard is right and the SQL is
 // wrong.
 use sqlx::any::AnyPoolOptions;
-use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlSslMode};
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
+use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::sqlite::{
     SqliteAutoVacuum, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
 };
-use sqlx::{AnyPool, Column, Row, SqlitePool, TypeInfo};
+use sqlx::{AnyPool, Column, Row, TypeInfo};
 use sqlx::{AssertSqlSafe, SqlSafeStr};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -40,10 +40,12 @@ pub mod codes;
 pub mod listener;
 pub use listener::{ListenEvent, Listener};
 mod temporal;
+mod warm;
 use temporal::{
     date_to_json, parse_date, parse_naive_datetime, parse_time, parse_utc_datetime, time_to_json,
     timestamp_to_json, timestamptz_to_json,
 };
+use warm::{PinnedTransaction, WarmPool};
 
 /// Database configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,18 +83,18 @@ pub struct DbConfig {
 /// postgres / mysql where pragmas don't apply.
 pub enum Database {
     Any(AnyPool),
-    Sqlite(SqlitePool),
+    Sqlite(WarmPool<sqlx::Sqlite>),
     /// Postgres gets a native `PgPool` rather than the `AnyPool`: the sqlx
     /// `Any` driver has a fixed type-mapping table and rejects `jsonb`
     /// (and other rich PG types) at the column-meta stage, before a single
     /// value is decoded. A native pool decodes `jsonb` straight to
     /// `serde_json::Value`.
-    Postgres(PgPool),
+    Postgres(WarmPool<sqlx::Postgres>),
     /// MySQL gets a native `MySqlPool` for the same reason: the `Any` driver's
     /// fixed type table can't represent `DATETIME` / `DECIMAL` and rejects them
     /// at the column-meta stage (`Any driver does not support MySql type
     /// Datetime`). The native pool decodes them via `time` / bigdecimal.
-    MySql(MySqlPool),
+    MySql(WarmPool<sqlx::MySql>),
 }
 
 /// A single row result — columns as key-value pairs.
@@ -312,7 +314,7 @@ impl Database {
                 .connect_with(opts)
                 .await
                 .map_err(|e| codes::driver_error("Database connection failed", &e))?;
-            return Ok(Self::Sqlite(pool));
+            return Ok(Self::Sqlite(WarmPool::new(pool)));
         }
 
         if let Some(options) = postgres {
@@ -329,7 +331,7 @@ impl Database {
                 }
                 Err(e) => return Err(codes::driver_error("Database connection failed", &e)),
             };
-            return Ok(Self::Postgres(pool));
+            return Ok(Self::Postgres(WarmPool::new(pool)));
         }
 
         if is_mysql_url(&config.url) {
@@ -347,7 +349,7 @@ impl Database {
                 }
                 Err(e) => return Err(codes::driver_error("Database connection failed", &e)),
             };
-            return Ok(Self::MySql(pool));
+            return Ok(Self::MySql(WarmPool::new(pool)));
         }
 
         sqlx::any::install_default_drivers();
@@ -389,14 +391,19 @@ impl Database {
                 rows_to_dbrows(&rows, row_to_dbrow)
             }
             Self::Sqlite(pool) => {
+                let mut conn = pool
+                    .acquire()
+                    .await
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for param in params {
                     q = bind_sqlite_param(q, param);
                 }
                 let rows = q
-                    .fetch_all(pool)
+                    .fetch_all(&mut *conn)
                     .await
                     .map_err(|e| codes::driver_error("Query failed", &e))?;
+                conn.keep_warm();
                 rows_to_dbrows(&rows, sqlite_row_to_dbrow)
             }
             Self::Postgres(pool) => {
@@ -418,17 +425,23 @@ impl Database {
                     .fetch_all(&mut *conn)
                     .await
                     .map_err(|e| codes::driver_error("Query failed", &e))?;
+                conn.keep_warm();
                 rows_to_dbrows(&rows, pg_row_to_dbrow)
             }
             Self::MySql(pool) => {
+                let mut conn = pool
+                    .acquire()
+                    .await
+                    .map_err(|e| codes::driver_error("Query failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for param in params {
                     q = bind_mysql_param(q, param);
                 }
                 let rows = q
-                    .fetch_all(pool)
+                    .fetch_all(&mut *conn)
                     .await
                     .map_err(|e| codes::driver_error("Query failed", &e))?;
+                conn.keep_warm();
                 rows_to_dbrows(&rows, mysql_row_to_dbrow)
             }
         }
@@ -456,14 +469,19 @@ impl Database {
                 })
             }
             Self::Sqlite(pool) => {
+                let mut conn = pool
+                    .acquire()
+                    .await
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for param in params {
                     q = bind_sqlite_param(q, param);
                 }
                 let result = q
-                    .execute(pool)
+                    .execute(&mut *conn)
                     .await
                     .map_err(|e| codes::driver_error("Execute failed", &e))?;
+                conn.keep_warm();
                 Ok(ExecResult {
                     rows_affected: result.rows_affected(),
                     last_insert_id: Some(result.last_insert_rowid()),
@@ -485,20 +503,26 @@ impl Database {
                     .execute(&mut *conn)
                     .await
                     .map_err(|e| codes::driver_error("Execute failed", &e))?;
+                conn.keep_warm();
                 Ok(ExecResult {
                     rows_affected: result.rows_affected(),
                     last_insert_id: None,
                 })
             }
             Self::MySql(pool) => {
+                let mut conn = pool
+                    .acquire()
+                    .await
+                    .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 let mut q = sqlx::query(AssertSqlSafe(sql));
                 for param in params {
                     q = bind_mysql_param(q, param);
                 }
                 let result = q
-                    .execute(pool)
+                    .execute(&mut *conn)
                     .await
                     .map_err(|e| codes::driver_error("Execute failed", &e))?;
+                conn.keep_warm();
                 Ok(ExecResult {
                     rows_affected: result.rows_affected(),
                     last_insert_id: Some(result.last_insert_id() as i64),
@@ -521,10 +545,11 @@ impl Database {
     ) -> Result<Vec<DbRow>, String> {
         match self {
             Self::Postgres(pool) => {
-                let mut conn = pool
+                let (mut conn, _permit) = pool
                     .acquire()
                     .await
-                    .map_err(|e| codes::driver_error("Acquire failed", &e))?;
+                    .map_err(|e| codes::driver_error("Acquire failed", &e))?
+                    .into_parts();
                 let previous = pg_set_statement_timeout(&mut conn, timeout_ms).await?;
                 let res = async {
                     let types = pg_param_types(&mut *conn, sql, params.len())
@@ -551,10 +576,11 @@ impl Database {
                 // honored under sqlx's binary prepared-statement protocol (the hint is
                 // not — MySQL bug #79812). Applied on a dedicated connection and reset
                 // before release, so it never leaks to the next borrower.
-                let mut conn = pool
+                let (mut conn, _permit) = pool
                     .acquire()
                     .await
-                    .map_err(|e| codes::driver_error("Acquire failed", &e))?;
+                    .map_err(|e| codes::driver_error("Acquire failed", &e))?
+                    .into_parts();
                 let previous: i64 =
                     sqlx::query_scalar("SELECT CAST(@@SESSION.max_execution_time AS SIGNED)")
                         .fetch_one(&mut *conn)
@@ -602,10 +628,11 @@ impl Database {
     ) -> Result<ExecResult, String> {
         match self {
             Self::Postgres(pool) => {
-                let mut conn = pool
+                let (mut conn, _permit) = pool
                     .acquire()
                     .await
-                    .map_err(|e| codes::driver_error("Acquire failed", &e))?;
+                    .map_err(|e| codes::driver_error("Acquire failed", &e))?
+                    .into_parts();
                 let previous = pg_set_statement_timeout(&mut conn, timeout_ms).await?;
                 let res = async {
                     let types = pg_param_types(&mut *conn, sql, params.len())
@@ -675,7 +702,7 @@ impl Database {
                     for param in params {
                         q = bind_sqlite_param(q, param);
                     }
-                    let result = q.execute(&mut *tx).await.map_err(|e| {
+                    let result = q.execute(tx.conn()).await.map_err(|e| {
                         codes::driver_error(
                             &format!("Transaction aborted on '{}'", truncate(sql, 80)),
                             &e,
@@ -690,24 +717,25 @@ impl Database {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool
-                    .begin()
+                    .begin(None)
                     .await
                     .map_err(|e| codes::driver_error("BEGIN failed", &e))?;
                 let mut total: u64 = 0;
                 for (sql, params) in statements {
-                    let types = pg_param_types(&mut *tx, sql, params.len())
-                        .await
-                        .map_err(|e| {
-                            codes::driver_error(
-                                &format!("Transaction aborted on '{}'", truncate(sql, 80)),
-                                &e,
-                            )
-                        })?;
+                    let types =
+                        pg_param_types(tx.conn(), sql, params.len())
+                            .await
+                            .map_err(|e| {
+                                codes::driver_error(
+                                    &format!("Transaction aborted on '{}'", truncate(sql, 80)),
+                                    &e,
+                                )
+                            })?;
                     let mut q = sqlx::query(AssertSqlSafe(sql.as_str()));
                     for (i, param) in params.iter().enumerate() {
                         q = bind_pg_param(q, param, types.get(i).map(String::as_str), i)?;
                     }
-                    let result = q.execute(&mut *tx).await.map_err(|e| {
+                    let result = q.execute(tx.conn()).await.map_err(|e| {
                         codes::driver_error(
                             &format!("Transaction aborted on '{}'", truncate(sql, 80)),
                             &e,
@@ -722,7 +750,7 @@ impl Database {
             }
             Self::MySql(pool) => {
                 let mut tx = pool
-                    .begin()
+                    .begin(None)
                     .await
                     .map_err(|e| codes::driver_error("BEGIN failed", &e))?;
                 let mut total: u64 = 0;
@@ -731,7 +759,7 @@ impl Database {
                     for param in params {
                         q = bind_mysql_param(q, param);
                     }
-                    let result = q.execute(&mut *tx).await.map_err(|e| {
+                    let result = q.execute(tx.conn()).await.map_err(|e| {
                         codes::driver_error(
                             &format!("Transaction aborted on '{}'", truncate(sql, 80)),
                             &e,
@@ -765,21 +793,9 @@ impl Database {
                 .await
                 .map_err(|e| codes::driver_error("Ping failed", &e))
                 .map(|_| ()),
-            Self::Sqlite(p) => p
-                .acquire()
-                .await
-                .map_err(|e| codes::driver_error("Ping failed", &e))
-                .map(|_| ()),
-            Self::Postgres(p) => p
-                .acquire()
-                .await
-                .map_err(|e| codes::driver_error("Ping failed", &e))
-                .map(|_| ()),
-            Self::MySql(p) => p
-                .acquire()
-                .await
-                .map_err(|e| codes::driver_error("Ping failed", &e))
-                .map(|_| ()),
+            Self::Sqlite(p) => ping_pool(p).await,
+            Self::Postgres(p) => ping_pool(p).await,
+            Self::MySql(p) => ping_pool(p).await,
         }
     }
 
@@ -787,16 +803,16 @@ impl Database {
     pub fn pool_size(&self) -> u32 {
         match self {
             Self::Any(p) => p.size(),
-            Self::Sqlite(p) => p.size(),
-            Self::Postgres(p) => p.size(),
-            Self::MySql(p) => p.size(),
+            Self::Sqlite(p) => p.pool().size(),
+            Self::Postgres(p) => p.pool().size(),
+            Self::MySql(p) => p.pool().size(),
         }
     }
 
     /// A dedicated `LISTEN` connection, outside the pool. PostgreSQL only.
     pub async fn listener(&self) -> Result<Listener, String> {
         match self {
-            Self::Postgres(p) => Listener::open(p).await,
+            Self::Postgres(p) => Listener::open(p.pool()).await,
             _ => Err(
                 "E_ATLAS_LISTEN_UNSUPPORTED: LISTEN / NOTIFY is a PostgreSQL feature".to_string(),
             ),
@@ -845,10 +861,10 @@ impl Database {
                 // `level` is one of the fixed keywords of `isolation_sql`.
                 let tx = match iso_sql {
                     Some(level) => {
-                        p.begin_with(AssertSqlSafe(format!("BEGIN ISOLATION LEVEL {level}")))
-                            .await
+                        let begin = AssertSqlSafe(format!("BEGIN ISOLATION LEVEL {level}"));
+                        p.begin(Some(begin.into_sql_str())).await
                     }
-                    None => p.begin().await,
+                    None => p.begin(None).await,
                 };
                 Ok(DbTransaction::Postgres {
                     tx: tx.map_err(|e| codes::driver_error("BEGIN failed", &e))?,
@@ -860,12 +876,12 @@ impl Database {
                 // connection allows several statements per query.
                 let tx = match iso_sql {
                     Some(level) => {
-                        p.begin_with(AssertSqlSafe(format!(
+                        let begin = AssertSqlSafe(format!(
                             "SET TRANSACTION ISOLATION LEVEL {level}; BEGIN"
-                        )))
-                        .await
+                        ));
+                        p.begin(Some(begin.into_sql_str())).await
                     }
-                    None => p.begin().await,
+                    None => p.begin(None).await,
                 };
                 Ok(DbTransaction::MySql(
                     tx.map_err(|e| codes::driver_error("BEGIN failed", &e))?,
@@ -873,6 +889,16 @@ impl Database {
             }
         }
     }
+}
+
+/// Ask the server for an answer: a connection used a moment ago is lent without
+/// a test, so borrowing one proves nothing by itself.
+async fn ping_pool<DB: sqlx::Database>(pool: &WarmPool<DB>) -> Result<(), String> {
+    let failed = |e| codes::driver_error("Ping failed", &e);
+    let mut conn = pool.acquire().await.map_err(failed)?;
+    sqlx::Connection::ping(&mut *conn).await.map_err(failed)?;
+    conn.keep_warm();
+    Ok(())
 }
 
 /// Open a SQLite transaction that holds the write lock from its start.
@@ -886,10 +912,11 @@ impl Database {
 /// A connection that may only read (`query_only`) has no write lock to take and
 /// gets a plain `BEGIN`.
 async fn begin_sqlite(
-    pool: &SqlitePool,
-) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, String> {
-    let tx = match pool.begin_with("BEGIN IMMEDIATE").await {
-        Err(e) if is_sqlite_readonly(&e) => pool.begin().await,
+    pool: &WarmPool<sqlx::Sqlite>,
+) -> Result<PinnedTransaction<sqlx::Sqlite>, String> {
+    let immediate = "BEGIN IMMEDIATE".into_sql_str();
+    let tx = match pool.begin(Some(immediate)).await {
+        Err(e) if is_sqlite_readonly(&e) => pool.begin(None).await,
         opened => opened,
     };
     tx.map_err(|e| codes::driver_error("BEGIN failed", &e))
@@ -949,9 +976,9 @@ fn is_savepoint_stmt(sql: &str) -> bool {
 /// atomically (gap-free numbering, multi-statement create/update/delete).
 pub enum DbTransaction {
     Any(sqlx::Transaction<'static, sqlx::Any>),
-    Sqlite(sqlx::Transaction<'static, sqlx::Sqlite>),
+    Sqlite(PinnedTransaction<sqlx::Sqlite>),
     Postgres {
-        tx: sqlx::Transaction<'static, sqlx::Postgres>,
+        tx: PinnedTransaction<sqlx::Postgres>,
         /// Whether a statement failed on the server since the last one that
         /// succeeded. PostgreSQL then aborts the whole transaction: every
         /// statement but `ROLLBACK [TO SAVEPOINT]` is refused, and `COMMIT`
@@ -960,7 +987,7 @@ pub enum DbTransaction {
         /// the transaction is usable again.
         aborted: bool,
     },
-    MySql(sqlx::Transaction<'static, sqlx::MySql>),
+    MySql(PinnedTransaction<sqlx::MySql>),
 }
 
 /// Record on `aborted` whether a PostgreSQL statement left its transaction
@@ -999,13 +1026,13 @@ impl DbTransaction {
                     q = bind_sqlite_param(q, param);
                 }
                 let rows = q
-                    .fetch_all(&mut **tx)
+                    .fetch_all(tx.conn())
                     .await
                     .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, sqlite_row_to_dbrow)
             }
             Self::Postgres { tx, aborted } => {
-                let types = pg_param_types(&mut **tx, sql, params.len()).await;
+                let types = pg_param_types(tx.conn(), sql, params.len()).await;
                 // Only a failure says something here: with no parameter
                 // nothing is sent, so an `Ok` proves nothing.
                 if matches!(types, Err(sqlx::Error::Database(_))) {
@@ -1016,7 +1043,7 @@ impl DbTransaction {
                 for (i, param) in params.iter().enumerate() {
                     q = bind_pg_param(q, param, types.get(i).map(String::as_str), i)?;
                 }
-                let rows = q.fetch_all(&mut **tx).await;
+                let rows = q.fetch_all(tx.conn()).await;
                 track_pg_abort(aborted, &rows);
                 let rows = rows.map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, pg_row_to_dbrow)
@@ -1027,7 +1054,7 @@ impl DbTransaction {
                     q = bind_mysql_param(q, param);
                 }
                 let rows = q
-                    .fetch_all(&mut **tx)
+                    .fetch_all(tx.conn())
                     .await
                     .map_err(|e| codes::driver_error("Query failed", &e))?;
                 rows_to_dbrows(&rows, mysql_row_to_dbrow)
@@ -1062,7 +1089,7 @@ impl DbTransaction {
                     q = bind_sqlite_param(q, param);
                 }
                 let r = q
-                    .execute(&mut **tx)
+                    .execute(tx.conn())
                     .await
                     .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
@@ -1071,7 +1098,7 @@ impl DbTransaction {
                 })
             }
             Self::Postgres { tx, aborted } => {
-                let types = pg_param_types(&mut **tx, sql, params.len()).await;
+                let types = pg_param_types(tx.conn(), sql, params.len()).await;
                 // Only a failure says something here: with no parameter
                 // nothing is sent, so an `Ok` proves nothing.
                 if matches!(types, Err(sqlx::Error::Database(_))) {
@@ -1082,7 +1109,7 @@ impl DbTransaction {
                 for (i, param) in params.iter().enumerate() {
                     q = bind_pg_param(q, param, types.get(i).map(String::as_str), i)?;
                 }
-                let r = q.execute(&mut **tx).await;
+                let r = q.execute(tx.conn()).await;
                 track_pg_abort(aborted, &r);
                 let r = r.map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
@@ -1096,7 +1123,7 @@ impl DbTransaction {
                     q = bind_mysql_param(q, param);
                 }
                 let r = q
-                    .execute(&mut **tx)
+                    .execute(tx.conn())
                     .await
                     .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
@@ -1122,7 +1149,7 @@ impl DbTransaction {
         match self {
             Self::MySql(tx) => {
                 let r = sqlx::raw_sql(AssertSqlSafe(sql))
-                    .execute(&mut **tx)
+                    .execute(tx.conn())
                     .await
                     .map_err(|e| codes::driver_error("Execute failed", &e))?;
                 Ok(ExecResult {
