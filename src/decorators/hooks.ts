@@ -103,7 +103,38 @@ function getOwnRegistry(target: object): HookRegistry {
 	if (isHookRegistry(existing)) return existing;
 	const registry: HookRegistry = {};
 	Reflect.defineMetadata(HOOKS_KEY, registry, target);
+	registriesCreated++;
 	return registry;
+}
+
+/** Moves when a class gets its registry, which adds one to its subclasses' chains. */
+let registriesCreated = 0;
+
+const chains = new WeakMap<
+	object,
+	{ created: number; registries: HookRegistry[] }
+>();
+
+/**
+ * The registries of a class and its parents, the most-base class first.
+ *
+ * The registries are kept, not the handlers in them: one added or removed later
+ * is seen by the next read.
+ */
+function registriesOf(entityClass: object): readonly HookRegistry[] {
+	const kept = chains.get(entityClass);
+	if (kept !== undefined && kept.created === registriesCreated) {
+		return kept.registries;
+	}
+	const registries: HookRegistry[] = [];
+	let ctor: object | null = entityClass;
+	while (ctor && ctor !== Function.prototype && Reflect.get(ctor, "name")) {
+		const registry: unknown = Reflect.getOwnMetadata(HOOKS_KEY, ctor);
+		if (isHookRegistry(registry)) registries.unshift(registry);
+		ctor = Object.getPrototypeOf(ctor);
+	}
+	chains.set(entityClass, { created: registriesCreated, registries });
+	return registries;
 }
 
 function isHookRegistry(value: unknown): value is HookRegistry {
@@ -170,17 +201,10 @@ export function collectHooks<K extends HookKind>(
 	kind: K,
 ): HookHandler<K>[] {
 	const handlers: HookHandler<K>[] = [];
-	let ctor: object | null = entityClass;
-	const chain: object[] = [];
-	while (ctor && ctor !== Function.prototype && Reflect.get(ctor, "name")) {
-		chain.push(ctor);
-		ctor = Object.getPrototypeOf(ctor);
-	}
-	// Walk parent → child so the most-base hook fires first
-	for (const c of chain.reverse()) {
-		const registry: unknown = Reflect.getOwnMetadata(HOOKS_KEY, c);
-		if (!isHookRegistry(registry)) continue;
-		for (const handler of registry[kind] ?? []) {
+	for (const registry of registriesOf(entityClass)) {
+		const registered = registry[kind];
+		if (registered === undefined) continue;
+		for (const handler of registered) {
 			if (isHandlerOf(handler, kind)) handlers.push(handler);
 		}
 	}

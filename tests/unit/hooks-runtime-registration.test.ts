@@ -31,6 +31,26 @@ describe("atlas > runtime hook registration (Lucid parity)", () => {
 		}
 	});
 
+	it("sees a parent's first hook registered after the child already fired", async () => {
+		class Base extends BaseEntity {}
+		class Child extends Base {}
+		const seen: string[] = [];
+		await fireHooks(Child, "beforeSave", new Child());
+		Child.before("save", () => {
+			seen.push("child");
+		});
+		await fireHooks(Child, "beforeSave", new Child());
+		const parentHook = (): void => {
+			seen.push("base");
+		};
+		Base.before("save", parentHook);
+		await fireHooks(Child, "beforeSave", new Child());
+		removeHook(Base, "beforeSave", parentHook);
+		await fireHooks(Child, "beforeSave", new Child());
+
+		expect(seen).toEqual(["child", "base", "child", "child"]);
+	});
+
 	it("runs a hook added with Model.before()", async () => {
 		const seen: string[] = [];
 		Widget.before("save", (entity) => {
